@@ -77,6 +77,7 @@ func (c Config) Start() (*Session, error) {
 
 	// if socks is empty, connect directly to relay, otherwise connect through socks
 	if c.SocksAddress == "" {
+		log.Println("connecting to relay...")
 		connection, err = net.Dial("tcp", net.JoinHostPort(c.RelayHost, chat.DefaultPort))
 	} else {
 		dialer, socksErr := proxy.SOCKS5("tcp", c.SocksAddress,
@@ -84,14 +85,17 @@ func (c Config) Start() (*Session, error) {
 			proxy.Direct,
 		)
 		if socksErr != nil {
-			return nil, fmt.Errorf("failed to create SOCKS dial: %v", err)
+			return nil, fmt.Errorf("failed to create SOCKS dial: %v", socksErr)
 		}
+		log.Println("sat up SOCKS")
+		log.Printf("connecting to relay at %s...", c.RelayHost)
 		connection, err = dialer.Dial("tcp", net.JoinHostPort(c.RelayHost, chat.DefaultPort))
 	}
 
 	if err != nil {
 		return nil, fmt.Errorf("failed to connect to relay: %v", err)
 	}
+	log.Println("connected to relay")
 
 	session := &Session{
 		conn:               connection,
