@@ -1,7 +1,6 @@
-package main
+package session
 
 import (
-	"bufio"
 	"bytes"
 	"crypto/cipher"
 	"crypto/rand"
@@ -16,9 +15,9 @@ import (
 	"golang.org/x/crypto/chacha20poly1305"
 )
 
-func (c *client) receive() error {
+func (s *Session) receive() error {
 	for {
-		cell, err := chat.ReadCell(c.conn)
+		cell, err := chat.ReadCell(s.conn)
 		if errors.Is(err, os.ErrDeadlineExceeded) {
 			return fmt.Errorf("no reply from the room")
 		}
@@ -31,26 +30,26 @@ func (c *client) receive() error {
 		frame, err := chat.Decode(cell)
 		if err != nil {
 			// just drop invalid frames and continue
-			c.logCell(logReadAt, "down", "invalid")
+			s.logCell(logReadAt, "down", "invalid")
 			continue
 		}
 
 		switch frame.Kind {
 		case chat.KindData:
-			c.logCell(logReadAt, "down", c.handleData(frame))
+			s.logCell(logReadAt, "down", s.handleData(frame))
 
 		case chat.KindHandshake:
-			c.logCell(logReadAt, "down", "handshake")
-			if err := c.handleHandshake(frame); err != nil {
+			s.logCell(logReadAt, "down", "handshake")
+			if err := s.handleHandshake(frame); err != nil {
 				return fmt.Errorf("failed to handle handshake: %v", err)
 			}
 		case chat.KindRelayControl:
 			// the client should never recieve a relay control frame from the relay after the first one, this is a bug
-			c.logCell(logReadAt, "down", "control")
+			s.logCell(logReadAt, "down", "control")
 			log.Println("unexpected relay control frame, this should never happen")
 			continue
 		default:
-			c.logCell(logReadAt, "down", "invalid")
+			s.logCell(logReadAt, "down", "invalid")
 			log.Println("unexpected frame kind: ", frame.Kind)
 			continue
 		}
@@ -58,14 +57,14 @@ func (c *client) receive() error {
 }
 
 // handleData handles data frames. it returns the event that was triggered by the frame if needed for the timinglog
-func (c *client) handleData(frame chat.Frame) string {
+func (s *Session) handleData(frame chat.Frame) string {
 	// no aead means that the client has not yet joined a room, ignore data frames
-	if c.aead == nil {
+	if s.aead == nil {
 		return "nokey"
 	}
 
 	// open data to access plaintext
-	plaintext, err := chat.OpenData(c.aead, frame)
+	plaintext, err := chat.OpenData(s.aead, frame)
 	if errors.Is(err, chat.ErrOpen) {
 		return "noopen" // ErrOpen drops silently if the frame is tampered with
 	}
@@ -79,7 +78,7 @@ func (c *client) handleData(frame chat.Frame) string {
 		return dataEvent(plaintext)
 	}
 
-	reassembledMessage := reassembleMessage(c.messagesInProgress, plaintext)
+	reassembledMessage := reassembleMessage(s.messagesInProgress, plaintext)
 	if reassembledMessage == nil {
 		// message is not yet ready, nothing to print
 		return dataEvent(plaintext)
@@ -90,7 +89,7 @@ func (c *client) handleData(frame chat.Frame) string {
 		log.Println("failed to parse body: ", err)
 		return dataEvent(plaintext)
 	}
-	fmt.Printf("%s: %s\n", senderName, text)
+	s.onMessage(senderName, text)
 
 	return dataEvent(plaintext)
 }
@@ -159,19 +158,19 @@ func reassembleMessage(messagesInProgress map[[4]byte]*inProgress, p chat.Plaint
 	return currentMessage.body
 }
 
-func (c *client) handleHandshake(frame chat.Frame) error {
+func (s *Session) handleHandshake(frame chat.Frame) error {
 	handshake, err := chat.ParseHandshake(frame)
 	if err != nil {
 		log.Println("failed to parse handshake: ", err)
 		return nil
 	}
 
-	if c.kRoom != nil {
+	if s.kRoom != nil {
 		// client is a member, check if subtype is correct, then exchange, wrap, reply
-		c.answerJoin(handshake)
+		s.answerJoin(handshake)
 	} else {
 		// otherwise client is a joiner, check subtype, see if sid matches, then finish and unwrap
-		err := c.finishJoin(handshake)
+		err := s.finishJoin(handshake)
 		if err != nil {
 			return fmt.Errorf("failed to finish join: %v", err)
 		}
@@ -179,70 +178,70 @@ func (c *client) handleHandshake(frame chat.Frame) error {
 	return nil
 }
 
-func (c *client) answerJoin(handshake chat.Handshake) {
+func (s *Session) answerJoin(handshake chat.Handshake) {
 	if handshake.Subtype != chat.SubtypeMsgA {
 		// normal traffic, ignore
 		return
 	}
 
 	log.Println("user requested to join, exchanging...")
-	msgB, memberISK, err := cpace.Exchange(c.password, c.cpaceContext, handshake.MsgA)
+	msgB, memberISK, err := cpace.Exchange(s.password, s.cpaceContext, handshake.MsgA)
 	if err != nil {
 		log.Println("failed to exchange: ", err)
 		return
 	}
-	wrap, err := chat.SealWrap(memberISK, c.kRoom)
+	wrap, err := chat.SealWrap(memberISK, s.kRoom)
 	if err != nil {
 		log.Println("failed to seal wrap: ", err)
 		return
 	}
 
 	select {
-	case c.handshakeOutChan <- chat.MakeReplyFrame(handshake.Sid, msgB, wrap):
+	case s.handshakeOutChan <- chat.MakeReplyFrame(handshake.Sid, msgB, wrap):
 		log.Println("reply sent")
 	default:
 		log.Println("failed to send reply frame: channel is full, dropping frame")
 	}
 }
 
-func (c *client) finishJoin(handshake chat.Handshake) error {
+func (s *Session) finishJoin(handshake chat.Handshake) error {
 	if handshake.Subtype != chat.SubtypeReply {
 		// normal traffic, ignore
 		return nil
 	}
 
-	if !bytes.Equal(handshake.Sid, c.sid) {
+	if !bytes.Equal(handshake.Sid, s.sid) {
 		// sid does not match, this is normal when two joiners overlap, just ignore
 		return nil
 	}
 	log.Println("reply received, joining room...")
-	joinerISK, err := c.cpaceState.Finish(handshake.MsgB)
+	joinerISK, err := s.cpaceState.Finish(handshake.MsgB)
 	if err != nil {
 		return fmt.Errorf("failed to finish CPace: %v", err)
 	}
-	c.cpaceState = nil // no longer needed
+	s.cpaceState = nil // no longer needed
 
 	kRoom, err := chat.OpenWrap(joinerISK, handshake.Wrap)
 	if err != nil {
 		return fmt.Errorf("wrong password, or the room name is in use with a different password")
 	}
-	c.kRoom = kRoom
+	s.kRoom = kRoom
 
 	// create AEAD and set it
 	aead, err := chacha20poly1305.NewX(kRoom)
 	if err != nil {
 		return fmt.Errorf("failed to create AEAD: %v", err)
 	}
-	c.keyReadyChan <- aead
-	c.aead = aead
+	s.keyReadyChan <- aead
+	s.aead = aead
 
 	// now we can also remove the deadline
-	_ = c.conn.SetReadDeadline(time.Time{})
+	_ = s.conn.SetReadDeadline(time.Time{})
 	log.Println("room successfully joined")
 	return nil
 }
 
-func (c *client) send() error {
+func (s *Session) send() error {
 	// local aead copy, used to avoid a race condition. aead is only set once anyway, so this is fine
 	var aeadCopy cipher.AEAD
 
@@ -260,23 +259,23 @@ func (c *client) send() error {
 	for range ticker.C {
 		// if a key is ready, set it and proceed with the tick
 		select {
-		case aead := <-c.keyReadyChan:
+		case aead := <-s.keyReadyChan:
 			aeadCopy = aead
 		default:
 		}
 
 		// if there is a handshake frame waiting, send it and finish the tick
 		select {
-		case frame := <-c.handshakeOutChan:
+		case frame := <-s.handshakeOutChan:
 			handshakeCell, err := frame.Encode()
 			if err != nil {
 				return fmt.Errorf("failed to encode handshake frame: %v", err)
 			}
-			_, err = c.conn.Write(handshakeCell[:])
+			_, err = s.conn.Write(handshakeCell[:])
 			if err != nil {
 				return fmt.Errorf("failed to write handshake frame to server: %v", err)
 			}
-			c.logCell(time.Now(), "up", "handshake")
+			s.logCell(time.Now(), "up", "handshake")
 			continue
 		default:
 		}
@@ -292,11 +291,11 @@ func (c *client) send() error {
 			if err != nil {
 				return fmt.Errorf("failed to encode filler frame: %v", err)
 			}
-			_, err = c.conn.Write(fillerCell[:])
+			_, err = s.conn.Write(fillerCell[:])
 			if err != nil {
 				return fmt.Errorf("failed to write filler frame to server: %v", err)
 			}
-			c.logCell(time.Now(), "up", "filler")
+			s.logCell(time.Now(), "up", "filler")
 			continue
 		}
 
@@ -306,9 +305,9 @@ func (c *client) send() error {
 		// if there are no ready pieces, check if there are any new payloads queued
 		if len(payloadPieces) == 0 {
 			select {
-			case payload := <-c.payloadSendChan:
+			case payload := <-s.Outgoing:
 				// if there is a payload, build a body and split it into pieces
-				body, err := chat.BuildBody(c.name, string(payload))
+				body, err := chat.BuildBody(s.name, string(payload))
 				if err != nil {
 					log.Println("error: failed to build body: ", err)
 				}
@@ -356,38 +355,12 @@ func (c *client) send() error {
 		}
 
 		// and send it
-		_, err = c.conn.Write(cell[:])
+		_, err = s.conn.Write(cell[:])
 		if err != nil {
 			return fmt.Errorf("failed to write to server: %v", err)
 		}
-		c.logCell(time.Now(), "up", dataEvent(plaintext))
+		s.logCell(time.Now(), "up", dataEvent(plaintext))
 	}
 
 	return nil
-}
-
-func (c *client) handleInput() error {
-	scanner := bufio.NewScanner(os.Stdin)
-	for scanner.Scan() {
-		payload := []byte(scanner.Text())
-
-		if len(payload) > chat.MessageMaxLen {
-			log.Println("error: message too long")
-			continue
-		}
-
-		// skip empty messages
-		if len(payload) == 0 {
-			continue
-		}
-
-		c.payloadSendChan <- payload
-	}
-
-	if err := scanner.Err(); err != nil {
-		return fmt.Errorf("failed to read from stdin: %v", err)
-	}
-
-	// block until client exits
-	select {}
 }

@@ -1,4 +1,4 @@
-package main
+package session
 
 import (
 	"crypto/rand"
@@ -12,11 +12,11 @@ import (
 )
 
 // handleOnboarding handles the synchronous part of the onboarding process
-func (c *client) handleOnboarding() error {
+func (s *Session) handleOnboarding() error {
 	log.Println("onboarding...")
 
 	// send hello frame first. send loop isn't running yet, so we have to send it manually
-	helloFrame, err := chat.MakeHelloFrame(chat.ModePrivate, c.roomName)
+	helloFrame, err := chat.MakeHelloFrame(chat.ModePrivate, s.roomName)
 	if err != nil {
 		return fmt.Errorf("failed to make hello frame: %v", err)
 	}
@@ -24,16 +24,16 @@ func (c *client) handleOnboarding() error {
 	if err != nil {
 		return fmt.Errorf("failed to encode hello frame: %v", err)
 	}
-	_, err = c.conn.Write(helloCell[:])
+	_, err = s.conn.Write(helloCell[:])
 	if err != nil {
 		return fmt.Errorf("failed to write hello frame to server: %v", err)
 	}
-	c.logCell(time.Now(), "up", "hello")
+	s.logCell(time.Now(), "up", "hello")
 	log.Println("sent hello frame")
 	log.Println("waiting for onboard cell...")
 
 	// then wait for onboard cell and decode it
-	cell, err := chat.ReadCell(c.conn)
+	cell, err := chat.ReadCell(s.conn)
 	if err != nil {
 		return fmt.Errorf("failed to read from server: %v", err)
 	}
@@ -47,7 +47,7 @@ func (c *client) handleOnboarding() error {
 	if frame.Kind != chat.KindRelayControl {
 		return fmt.Errorf("expected first cell to be a control cell, got %d", frame.Kind)
 	}
-	c.logCell(logReadAt, "down", "control")
+	s.logCell(logReadAt, "down", "control")
 	log.Println("received relay control")
 
 	// parse control frame to get earlier
@@ -69,36 +69,36 @@ func (c *client) handleOnboarding() error {
 
 		kRoom := make([]byte, 32)
 		_, _ = rand.Read(kRoom)
-		c.kRoom = kRoom
+		s.kRoom = kRoom
 
-		aead, err := chacha20poly1305.NewX(c.kRoom)
+		aead, err := chacha20poly1305.NewX(s.kRoom)
 		if err != nil {
 			return fmt.Errorf("failed to create AEAD: %v", err)
 		}
-		c.keyReadyChan <- aead
-		c.aead = aead
+		s.keyReadyChan <- aead
+		s.aead = aead
 		log.Println("room successfully created")
 	default:
 		// otherwise, this user is a joiner
 		log.Println("room exists, joining...")
 
 		// initiate a new PAKE exchange, create msgA and the cpace state
-		msgA, state, err := cpace.Start(c.password, c.cpaceContext)
+		msgA, state, err := cpace.Start(s.password, s.cpaceContext)
 		if err != nil {
 			return fmt.Errorf("failed to start CPace: %v", err)
 		}
-		c.cpaceState = state
+		s.cpaceState = state
 
 		// set the sid from the first bytes of msgA
-		c.sid = msgA[:chat.SidSize]
+		s.sid = msgA[:chat.SidSize]
 
 		// send msgA to handshake channel, to be handled later
 		log.Println("initiating handshake...")
 		msgAFrame := chat.MakeMsgAFrame(msgA)
-		c.handshakeOutChan <- msgAFrame
+		s.handshakeOutChan <- msgAFrame
 
 		// set a deadline for the joiner to wait for the reply
-		err = c.conn.SetReadDeadline(time.Now().Add(chat.JoinTimeout))
+		err = s.conn.SetReadDeadline(time.Now().Add(chat.JoinTimeout))
 		if err != nil {
 			return fmt.Errorf("failed to set deadline: %v", err)
 		}

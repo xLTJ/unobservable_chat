@@ -1,4 +1,4 @@
-package main
+package session
 
 import (
 	"bytes"
@@ -74,7 +74,7 @@ func TestReassembleFragments(t *testing.T) {
 }
 
 func TestReassembleLostMiddle(t *testing.T) {
-	// SPEC §3.4: a gap drops the whole message, never part of it, and the next message still arrives
+	// a gap drops the whole message, never part of it, and the next message still arrives
 	logs := captureLog(t)
 	messages := make(map[[4]byte]*inProgress)
 	got := feed(messages,
@@ -121,7 +121,7 @@ func TestReassembleWrongMsgNum(t *testing.T) {
 	logs := captureLog(t)
 	messages := make(map[[4]byte]*inProgress)
 
-	// the right next index, but from another message: a loss that spans two messages (SPEC §3.4)
+	// the right next index, but from another message: a loss that spans two messages
 	got := feed(messages,
 		fragment(1, 0, 0, false, "aa"),
 		fragment(1, 5, 1, true, "bb"),
@@ -162,7 +162,7 @@ func TestReassembleInterleaved(t *testing.T) {
 }
 
 func TestReassembleFragmentLimit(t *testing.T) {
-	// SPEC §3.4: at most 10 fragments
+	// at most FragmentsMax (10) fragments
 	messages := make(map[[4]byte]*inProgress)
 
 	var ten []chat.Plaintext
@@ -183,7 +183,7 @@ func TestReassembleFragmentLimit(t *testing.T) {
 }
 
 func TestReassembleSizeLimit(t *testing.T) {
-	// SPEC §3.4: a body grows to at most 4129 bytes, 1 + NAME_MAX + MAX_MESSAGE
+	// a body grows to at most 4129 bytes: 1 + DisplayNameMaxLen + MessageMaxLen
 	maxBody := 1 + chat.DisplayNameMaxLen + chat.MessageMaxLen
 	full := strings.Repeat("x", chat.PayloadMaxSize)
 	messages := make(map[[4]byte]*inProgress)
