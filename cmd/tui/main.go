@@ -8,6 +8,7 @@ import (
 	"strings"
 
 	"charm.land/bubbles/v2/textarea"
+	"charm.land/bubbles/v2/textinput"
 	"charm.land/bubbles/v2/viewport"
 	tea "charm.land/bubbletea/v2"
 	"charm.land/lipgloss/v2"
@@ -22,21 +23,34 @@ const (
 	statusMarginBottom = 1
 )
 
+// receivedMsg represents an incoming chat message from another participant
 type receivedMsg struct {
 	senderName string
 	text       string
 }
+
+// statusMsg reports session or connection status text to the update loop
 type statusMsg string
+
+// sessionEndedMsg reports that an active session has finished, carrying any error returned by the session
 type sessionEndedMsg struct {
 	err error
 }
+
+// presenceMsg represents a participant presence event received from the active session.
 type presenceMsg struct {
 	kind string
 	name string
 }
 
-// flags (until a prompt is implemented in the TUI)
-var name = flag.String("name", "Anonymous", "name to display")
+// startedMsg reports the result of starting a chat session.
+type startedMsg struct {
+	activeSession *session.Session
+	err           error
+}
+
+// flags (name and room are optional)
+var name = flag.String("name", "", "name to display")
 var room = flag.String("room", "", "name of room to join")
 var relayHost = flag.String("relay", "127.0.0.1", "host of relay")
 var socksAddress = flag.String("socks", "", "address of socks proxy, empty for direct") // check params for which to use
@@ -53,64 +67,82 @@ func main() {
 func run() error {
 	var program *tea.Program
 
-	// password comes from environment variable until a prompt is implemented in the TUI
-	password := os.Getenv("UC_PASSWORD")
-	if password == "" {
-		return fmt.Errorf("environment variable UC_PASSWORD is not set")
+	// set up the function that starts the session
+	startSession := func(room, name, password string) tea.Cmd {
+		return func() tea.Msg {
+			config := session.Config{
+				DisplayName:  name,
+				RoomName:     room,
+				Password:     password,
+				RelayHost:    *relayHost,
+				SocksAddress: *socksAddress,
+				OnMessage:    func(senderName, text string) { program.Send(receivedMsg{senderName, text}) },
+				OnPresence:   func(kind, name string) { program.Send(presenceMsg{kind, name}) },
+			}
+			activeSession, err := config.Start()
+			return startedMsg{activeSession, err}
+		}
 	}
-
-	config := session.Config{
-		DisplayName:  *name,
-		RoomName:     *room,
-		Password:     password,
-		RelayHost:    *relayHost,
-		SocksAddress: *socksAddress,
-		OnMessage:    func(senderName, text string) { program.Send(receivedMsg{senderName, text}) },
-		OnPresence:   func(kind, name string) { program.Send(presenceMsg{kind, name}) },
-	}
-
-	// set up the session
-	activeSession, err := config.Start()
-	if err != nil {
-		return fmt.Errorf("failed to start session: %v", err)
-	}
-	defer func() { _ = activeSession.Close() }()
 
 	// set up the TUI
-	program = tea.NewProgram(newModel(activeSession.Outgoing, *room, *name))
+	program = tea.NewProgram(newModel(*room, *name, startSession))
 
 	// remove prefixes from logs, and route them to the TUI's status writer so they get handled correctly
 	log.SetFlags(0)
 	log.SetOutput(statusWriter{program})
 
-	// launch the session and the TUI. the session runs in a goroutine,
-	// and once it ends, it sends a session end message to the TUI, making it quit
-	go func() { program.Send(sessionEndedMsg{activeSession.Run()}) }()
+	// run the program
 	finalModel, err := program.Run()
 
 	log.SetOutput(os.Stderr) // log to stderr
 	if err != nil {
-		return fmt.Errorf("session ended with error: %v", err)
+		return fmt.Errorf("tui error: %w", err)
 	}
 
-	return finalModel.(*model).sessionErr
+	// close whatever session was active
+	if final := finalModel.(*model); final.activeSession != nil {
+		_ = final.activeSession.Close()
+	}
+	return nil
 }
 
 type model struct {
-	messagePane   viewport.Model
-	input         textarea.Model
-	messageLines  []string
+	messagePane  viewport.Model
+	input        textarea.Model
+	messageLines []string
+	screen       int
+	windowWidth  int
+
+	fields      []textinput.Model
+	activeField int
+	promptErr   error
+	lastStatus  string
+
+	roomName    string
+	displayName string
+
+	othersPresent int           // number of other people in the room
 	outgoing      chan<- []byte // channel for outgoing messages, send-only, from session.Session
-	roomName      string
-	displayName   string
-	windowWidth   int
-	sessionErr    error // set when session ends
-	othersPresent int   // number of other people in the room
+
+	activeSession *session.Session
+	startSession  func(room, name, password string) tea.Cmd
 }
 
-func newModel(outgoing chan<- []byte, roomName, displayName string) *model {
+const (
+	screenPrompt = iota
+	screenConnecting
+	screenChat
+)
+
+const (
+	fieldName = iota
+	fieldRoom
+	fieldPassword
+)
+
+func newModel(roomName, displayName string, startSession func(room, name, password string) tea.Cmd) *model {
+	// main chat input
 	input := textarea.New()
-	input.Placeholder = "message " + roomName + "..."
 	input.ShowLineNumbers = false
 	input.CharLimit = chat.MessageMaxLen
 	input.SetHeight(inputHeight)
@@ -123,22 +155,70 @@ func newModel(outgoing chan<- []byte, roomName, displayName string) *model {
 		}
 		return ""
 	})
-
 	inputStyles := input.Styles()
 	inputStyles.Focused.CursorLine = inputFocusedCursorLineStyle
 	input.SetStyles(inputStyles)
 
+	// message pane
 	messagePane := viewport.New()
 	messagePane.SoftWrap = true
+
+	// fields for the prompt screen
+	inputRoom := textinput.New()
+	inputName := textinput.New()
+	inputPassword := textinput.New()
+
+	inputRoom.Prompt = "room      "
+	inputName.Prompt = "name      "
+	inputPassword.Prompt = "password  "
+
+	inputRoom.Placeholder = "my room"
+	inputName.Placeholder = "anonymous"
+	inputPassword.Placeholder = "room password"
+
+	inputRoom.CharLimit = chat.RoomNameMaxSize
+	inputName.CharLimit = chat.DisplayNameMaxLen
+
+	inputPassword.EchoMode = textinput.EchoPassword
+	inputPassword.EchoCharacter = '•'
+
+	inputRoom.SetVirtualCursor(false)
+	inputName.SetVirtualCursor(false)
+	inputPassword.SetVirtualCursor(false)
+
+	// if any flags were passed, set the values of the fields. focus on the first empty field
+	if roomName != "" {
+		inputRoom.SetValue(roomName)
+	}
+	if displayName != "" {
+		inputName.SetValue(displayName)
+	}
+
+	fields := []textinput.Model{
+		fieldName:     inputName,
+		fieldRoom:     inputRoom,
+		fieldPassword: inputPassword,
+	}
+
+	// focus on the first empty field
+	activeField := fieldPassword
+	if roomName == "" {
+		activeField = fieldRoom
+	}
+	if displayName == "" {
+		activeField = fieldName
+	}
+	fields[activeField].Focus()
 
 	return &model{
 		messagePane:  messagePane,
 		input:        input,
 		messageLines: []string{},
-		outgoing:     outgoing,
 		roomName:     roomName,
 		displayName:  displayName,
-		sessionErr:   nil,
+		startSession: startSession,
+		fields:       fields,
+		activeField:  activeField,
 	}
 }
 
@@ -147,6 +227,11 @@ func (m *model) Init() tea.Cmd {
 }
 
 func (m *model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
+	// quit should work on all screens
+	if key, ok := msg.(tea.KeyPressMsg); ok && key.String() == "ctrl+c" {
+		return m, tea.Quit
+	}
+
 	switch msg := msg.(type) {
 	case tea.WindowSizeMsg:
 		// at window resizing, update sizes of all components to match
@@ -155,28 +240,111 @@ func (m *model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		m.messagePane.SetWidth(msg.Width)
 		m.messagePane.SetHeight(msg.Height - m.input.Height() - statusLineHeight - statusMarginBottom)
 		return m, nil
+	case statusMsg:
+		m.addMessageLine(systemStyle.Render("[SYSTEM] " + string(msg)))
+		m.lastStatus = string(msg) // for the connecting screen
+		return m, nil
+	case sessionEndedMsg:
+		// when the session ends, close the active session and go back to the prompt screen,
+		// setting any error that occurred
+		_ = m.activeSession.Close()
+		m.activeSession = nil
+		m.othersPresent = 0
+		m.screen = screenPrompt
+		m.promptErr = msg.err
+		m.fields[fieldPassword].Focus()
+		m.activeField = fieldPassword
+
+		return m, nil
+	case startedMsg:
+		// on error, return to the prompt screen
+		if msg.err != nil {
+			m.screen = screenPrompt
+			m.promptErr = msg.err
+			return m, nil
+		}
+
+		// otherwise, switch to the chat screen and start the session
+		activeSession := msg.activeSession
+		m.activeSession = activeSession
+		m.outgoing = activeSession.Outgoing
+		m.displayName, m.roomName = m.fields[fieldName].Value(), m.fields[fieldRoom].Value()
+		m.input.Placeholder = "message " + m.roomName + "..."
+		m.fields[fieldPassword].Reset() // only reset the password field, not the room or name fields
+		m.screen = screenChat
+		return m, func() tea.Msg {
+			return sessionEndedMsg{activeSession.Run()}
+		}
+	}
+
+	switch m.screen {
+	case screenPrompt:
+		return m, m.updatePrompt(msg)
+	case screenChat:
+		return m, m.updateChat(msg)
+	}
+	return m, nil
+}
+
+func (m *model) updatePrompt(msg tea.Msg) tea.Cmd {
+	// handle all special keybinds
+	switch msg := msg.(type) {
+	case tea.KeyPressMsg:
+		switch msg.String() {
+		case "enter":
+			if m.activeField == fieldPassword {
+				m.screen = screenConnecting
+				m.promptErr, m.lastStatus = nil, ""
+				return m.startSession(m.fields[fieldRoom].Value(), m.fields[fieldName].Value(), m.fields[fieldPassword].Value())
+			}
+			return m.moveFocus(1)
+		case "tab", "down":
+			return m.moveFocus(1)
+		case "shift+tab", "up":
+			return m.moveFocus(-1)
+		}
+	}
+
+	// send everything else to the focused field
+	var fieldCmd tea.Cmd
+	m.fields[m.activeField], fieldCmd = m.fields[m.activeField].Update(msg)
+	return fieldCmd
+}
+
+// moveFocus blurs the current field, moves focus by increment with wrapping, and returns the focus command.
+func (m *model) moveFocus(increment int) tea.Cmd {
+	m.fields[m.activeField].Blur()
+	m.activeField += increment
+	if m.activeField >= len(m.fields) {
+		m.activeField = 0
+	} else if m.activeField < 0 {
+		m.activeField = len(m.fields) - 1
+	}
+	return m.fields[m.activeField].Focus()
+}
+
+func (m *model) updateChat(msg tea.Msg) tea.Cmd {
+	switch msg := msg.(type) {
 	case tea.KeyPressMsg:
 		// handle special keybindings
 		switch msg.String() {
-		case "ctrl+c":
-			return m, tea.Quit
 		case "pgup":
 			m.messagePane.PageUp()
-			return m, nil
+			return nil
 		case "pgdown":
 			m.messagePane.PageDown()
-			return m, nil
+			return nil
 		case "enter":
 			// convert newlines to spaces. newlines might get handled correctly in the future
 			text := strings.ReplaceAll(m.input.Value(), "\n", " ")
 			if len(text) == 0 {
-				return m, nil
+				return nil
 			}
 			// input checks rune length, but we need to check the byte length before sending
 			if len(text) > chat.MessageMaxLen {
 				m.addMessageLine(systemStyle.Render(
 					fmt.Sprintf("[SYSTEM] message too long: %d bytes, at most %d", len(text), chat.MessageMaxLen)))
-				return m, nil
+				return nil
 			}
 
 			select {
@@ -186,17 +354,16 @@ func (m *model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			default:
 				m.addMessageLine(systemStyle.Render("[SYSTEM] queue full, try again"))
 			}
-			return m, nil
+			return nil
 		}
+	case tea.MouseWheelMsg:
+		// scroll the message pane up or down
+		var paneCmd tea.Cmd
+		m.messagePane, paneCmd = m.messagePane.Update(msg)
+		return paneCmd
 	case receivedMsg:
 		m.addMessageLine(nameStyle.Render(msg.senderName) + ": " + msg.text)
-		return m, nil
-	case statusMsg:
-		m.addMessageLine(systemStyle.Render("[SYSTEM] " + string(msg)))
-		return m, nil
-	case sessionEndedMsg:
-		m.sessionErr = msg.err
-		return m, tea.Quit
+		return nil
 	case presenceMsg:
 		switch msg.kind {
 		case "joined":
@@ -209,16 +376,27 @@ func (m *model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			m.addMessageLine(systemStyle.Render("[SYSTEM] " + msg.name + " left"))
 			m.othersPresent--
 		}
-		return m, nil
+		return nil
 	}
 
 	// send everything else to the input field
 	var inputCmd tea.Cmd
 	m.input, inputCmd = m.input.Update(msg)
-	return m, inputCmd
+	return inputCmd
 }
 
 func (m *model) View() tea.View {
+	var view tea.View
+	if m.screen == screenChat {
+		view = m.chatView()
+	} else {
+		view = m.promptView() // prompt and connection screen
+	}
+	view.AltScreen = true
+	return view
+}
+
+func (m *model) chatView() tea.View {
 	statusLine := statusStyle.Width(m.windowWidth).Render(
 		fmt.Sprintf("%s [connected users: %d] // joined as %s", m.roomName, m.othersPresent+1, statusNameStyle.Render(m.displayName)),
 	)
@@ -230,7 +408,40 @@ func (m *model) View() tea.View {
 			paneView) // set cursor below message pane and status line
 	}
 	view.Cursor = inputCursor
-	view.AltScreen = true
+	view.MouseMode = tea.MouseModeCellMotion
+	return view
+}
+
+var promptHelp = helpKeybindStyle.Render("tab/down ") + helpActionStyle.Render("next • ") +
+	helpKeybindStyle.Render("shift+tab/up ") + helpActionStyle.Render("previous • ") +
+	helpKeybindStyle.Render("enter ") + helpActionStyle.Render("connect")
+
+var connectionHelp = helpKeybindStyle.Render("ctrl+c ") + helpActionStyle.Render("quit")
+
+func (m *model) promptView() tea.View {
+	lines := []string{titleStyle.Render("unobservable chat"), ""}
+	for _, field := range m.fields {
+		lines = append(lines, field.View())
+	}
+	lines = append(lines, "")
+
+	switch {
+	case m.screen == screenConnecting:
+		lines = append(lines, systemStyle.Render("connecting... "+m.lastStatus), "", connectionHelp)
+	case m.promptErr != nil:
+		lines = append(lines, errorStyle.Render(m.promptErr.Error()), "", helpStyle.Render(promptHelp))
+	default:
+		lines = append(lines, "", "", helpStyle.Render(promptHelp))
+	}
+
+	view := tea.NewView(strings.Join(lines, "\n"))
+	if m.screen == screenPrompt {
+		cursor := m.fields[m.activeField].Cursor()
+		if cursor != nil {
+			cursor.Y += 2 + m.activeField // title and blank line above the fields
+		}
+		view.Cursor = cursor
+	}
 	return view
 }
 
