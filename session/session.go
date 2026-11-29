@@ -24,13 +24,15 @@ type Config struct {
 	SocksAddress string
 	TimingLog    *log.Logger
 	OnMessage    func(senderName, text string)
+	OnPresence   func(kind, name string)
 }
 
 type Session struct {
-	conn      net.Conn
-	name      string
-	Outgoing  chan []byte                   // channel for outgoing messages
-	onMessage func(senderName, text string) // callback for incoming messages
+	conn       net.Conn
+	name       string
+	Outgoing   chan []byte                   // channel for outgoing messages
+	onMessage  func(senderName, text string) // callback for incoming messages
+	onPresence func(kind, name string)       // callback for presence updates
 
 	aead     cipher.AEAD
 	kRoom    []byte
@@ -44,6 +46,8 @@ type Session struct {
 	keyReadyChan     chan cipher.AEAD // channel to pass the key to the send goroutine, avoiding a race condition
 
 	messagesInProgress map[[4]byte]*inProgress // messages in progress, keyed by sender id
+	cellsSinceKey      int
+	members            map[[4]byte]*member // map of members, indexed by sender id
 
 	timingLog *log.Logger // timing logger
 }
@@ -107,8 +111,11 @@ func (c Config) Start() (*Session, error) {
 		handshakeOutChan:   make(chan chat.Frame, chat.RoomCap-1),
 		keyReadyChan:       make(chan cipher.AEAD, 1),
 		messagesInProgress: make(map[[4]byte]*inProgress),
+		cellsSinceKey:      0,
+		members:            make(map[[4]byte]*member),
 		timingLog:          c.TimingLog,
 		onMessage:          c.OnMessage,
+		onPresence:         c.OnPresence,
 	}
 
 	err = session.handleOnboarding()

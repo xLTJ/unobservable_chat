@@ -15,8 +15,20 @@ import (
 	"golang.org/x/crypto/chacha20poly1305"
 )
 
+type member struct {
+	name            string
+	lastSeenAtCell  int
+	firstSeenAtCell int
+	reported        bool
+}
+
 func (s *Session) receive() error {
 	for {
+		// start by sweeping the presence list to see if any members can be considered left
+		for _, name := range sweepPresence(s.members, s.cellsSinceKey) {
+			s.onPresence("left", name)
+		}
+
 		cell, err := chat.ReadCell(s.conn)
 		if errors.Is(err, os.ErrDeadlineExceeded) {
 			return fmt.Errorf("no reply from the room")
@@ -25,6 +37,10 @@ func (s *Session) receive() error {
 			return fmt.Errorf("failed to read from server: %v", err)
 		}
 		logReadAt := time.Now()
+
+		if s.aead != nil {
+			s.cellsSinceKey++
+		}
 
 		// decode frame
 		frame, err := chat.Decode(cell)
@@ -56,6 +72,50 @@ func (s *Session) receive() error {
 	}
 }
 
+// notePresence records a sender as seen and returns "here" or "joined" once the sender's name is known.
+func notePresence(members map[[4]byte]*member, senderId [4]byte, name string, cellCount int) string {
+	mem, ok := members[senderId]
+
+	if !ok {
+		members[senderId] = &member{
+			name:            name,
+			lastSeenAtCell:  cellCount,
+			firstSeenAtCell: cellCount,
+			reported:        false,
+		}
+		mem = members[senderId]
+	}
+	mem.lastSeenAtCell = cellCount
+	if mem.reported {
+		return ""
+	}
+
+	if name == "" {
+		return ""
+	}
+	mem.name = name
+
+	mem.reported = true
+	if mem.firstSeenAtCell > chat.HereWithinCells {
+		return "joined"
+	}
+	return "here"
+}
+
+// sweepPresence removes members idle for the leave threshold and returns their names.
+func sweepPresence(members map[[4]byte]*member, cellCount int) (removed []string) {
+	for senderId, mem := range members {
+		if cellCount >= mem.lastSeenAtCell+chat.LeaveAfterCells {
+			delete(members, senderId)
+			if mem.reported {
+				removed = append(removed, mem.name)
+			}
+		}
+	}
+
+	return
+}
+
 // handleData handles data frames. it returns the event that was triggered by the frame if needed for the timinglog
 func (s *Session) handleData(frame chat.Frame) string {
 	// no aead means that the client has not yet joined a room, ignore data frames
@@ -73,23 +133,30 @@ func (s *Session) handleData(frame chat.Frame) string {
 		return "invalid"
 	}
 
-	// ignore dummies
+	senderName, text, messageCompleted := "", "", false
+
 	if plaintext.Flag == chat.FlagDummy {
-		return dataEvent(plaintext)
+		// for dummy messages, the payload is the sender's name
+		senderName = string(plaintext.Payload)
+	} else if body := reassembleMessage(s.messagesInProgress, plaintext); body != nil {
+		// if reassembling the message returns a finished message, parse it
+		senderName, text, err = chat.ParseBody(body)
+		messageCompleted = true
+		if err != nil {
+			log.Println("failed to parse body: ", err)
+			return dataEvent(plaintext)
+		}
 	}
 
-	reassembledMessage := reassembleMessage(s.messagesInProgress, plaintext)
-	if reassembledMessage == nil {
-		// message is not yet ready, nothing to print
-		return dataEvent(plaintext)
+	// note presence of the sender
+	presenceKind := notePresence(s.members, plaintext.Sender, senderName, s.cellsSinceKey)
+	if presenceKind != "" {
+		s.onPresence(presenceKind, senderName)
 	}
-
-	senderName, text, err := chat.ParseBody(reassembledMessage)
-	if err != nil {
-		log.Println("failed to parse body: ", err)
-		return dataEvent(plaintext)
+	// and if the message is complete, call the onMessage callback
+	if messageCompleted {
+		s.onMessage(senderName, text)
 	}
-	s.onMessage(senderName, text)
 
 	return dataEvent(plaintext)
 }
@@ -342,6 +409,8 @@ func (s *Session) send() error {
 			}
 			// if there are no ready pieces, ready a dummy message
 			plaintext.Flag = chat.FlagDummy
+			plaintext.Sender = senderId
+			plaintext.Payload = []byte(s.name)
 		}
 
 		// seal data and encode it into a cell

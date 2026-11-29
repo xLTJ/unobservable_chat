@@ -9,6 +9,7 @@ import (
 	"slices"
 	"strings"
 	"testing"
+	"unicode/utf8"
 
 	"golang.org/x/crypto/chacha20poly1305"
 )
@@ -103,25 +104,57 @@ func TestSealOpenMessage(t *testing.T) {
 func TestSealOpenDummy(t *testing.T) {
 	aead := newTestAEAD(t)
 
-	got := roundtrip(t, aead, Plaintext{Flag: FlagDummy})
-	if got.Flag != FlagDummy {
-		t.Errorf("flag = %#x, want dummy", got.Flag)
+	// a dummy carries the sender id and the display name as its payload, 0 to DisplayNameMaxLen bytes
+	names := []string{
+		"",                                     // no name: still valid, it just carries no presence
+		"alice",                                //
+		strings.Repeat("n", DisplayNameMaxLen), // longest name
+		strings.Repeat("ø", 16),                // 16 characters but 32 bytes: the limit is in bytes
 	}
-	if len(got.Payload) != 0 {
-		t.Errorf("dummy payload has %d bytes, want 0", len(got.Payload))
+	for _, name := range names {
+		sent := Plaintext{Flag: FlagDummy, Sender: [4]byte{1, 2, 3, 4}, Payload: []byte(name)}
+		got := roundtrip(t, aead, sent)
+		if got.Flag != FlagDummy {
+			t.Errorf("%q: flag = %#x, want dummy", name, got.Flag)
+		}
+		if got.Sender != sent.Sender {
+			t.Errorf("%q: sender = % x, want % x", name, got.Sender, sent.Sender)
+		}
+		if string(got.Payload) != name {
+			t.Errorf("%q: payload = %q, want the name", name, got.Payload)
+		}
 	}
 }
 
-func TestDummyPlaintextIsZero(t *testing.T) {
+func TestEmptyDummyPlaintextIsZero(t *testing.T) {
 	aead := newTestAEAD(t)
 
-	// SPEC §4: a dummy has flag 0, len 0 and a zero header, so its whole plaintext is zeros
-	f, err := SealData(aead, Plaintext{Flag: FlagDummy})
+	// a dummy with no sender and no name has flag 0, len 0 and a zero header, so its whole plaintext is zeros
+	sealed, err := SealData(aead, Plaintext{Flag: FlagDummy})
 	if err != nil {
 		t.Fatalf("SealData: %v", err)
 	}
-	if !bytes.Equal(openRaw(t, aead, f), make([]byte, PlaintextSize)) {
-		t.Error("dummy plaintext is not all zeros")
+	if !bytes.Equal(openRaw(t, aead, sealed), make([]byte, PlaintextSize)) {
+		t.Error("empty dummy plaintext is not all zeros")
+	}
+}
+
+func TestNamedDummyLayout(t *testing.T) {
+	aead := newTestAEAD(t)
+
+	sealed, err := SealData(aead, Plaintext{Flag: FlagDummy, Sender: [4]byte{0xde, 0xad, 0xbe, 0xef}, Payload: []byte("alice")})
+	if err != nil {
+		t.Fatalf("SealData: %v", err)
+	}
+	plaintext := openRaw(t, aead, sealed)
+
+	// flag 0, len 5, the sender, msg 0, frag 0, last 0, the name from byte 11, then zeros
+	want := []byte{0x00, 0x00, 0x05, 0xde, 0xad, 0xbe, 0xef, 0x00, 0x00, 0, 0x00, 'a', 'l', 'i', 'c', 'e'}
+	if !bytes.Equal(plaintext[:len(want)], want) {
+		t.Errorf("plaintext starts % x, want % x", plaintext[:len(want)], want)
+	}
+	if !bytes.Equal(plaintext[len(want):], make([]byte, PlaintextSize-len(want))) {
+		t.Error("padding after the name is not all zeros")
 	}
 }
 
@@ -180,12 +213,13 @@ func TestHeaderLayout(t *testing.T) {
 func TestSealRejectsBadPlaintext(t *testing.T) {
 	aead := newTestAEAD(t)
 
-	// SealData never makes a cell the receiver would reject (SPEC §3.3): a message carries
-	// 1–PayloadMax bytes, a dummy none, and the flag is one of the two
+	// SealData never makes a cell the receiver would reject: a message carries 1–PayloadMax bytes,
+	// a dummy a name of 0–DisplayNameMaxLen bytes of valid UTF-8, and the flag is one of the two
 	cases := map[string]Plaintext{
-		"message with no payload": {Flag: FlagMessage, Payload: []byte{}},
-		"dummy with a payload":    {Flag: FlagDummy, Payload: []byte("x")},
-		"invalid flag":            {Flag: FlagMessage + 1, Payload: []byte("x")},
+		"message with no payload":  {Flag: FlagMessage, Payload: []byte{}},
+		"dummy name over 32 bytes": {Flag: FlagDummy, Payload: bytes.Repeat([]byte{'n'}, DisplayNameMaxLen+1)},
+		"dummy name not UTF-8":     {Flag: FlagDummy, Payload: []byte{0xff}},
+		"invalid flag":             {Flag: FlagMessage + 1, Payload: []byte("x")},
 	}
 	for what, p := range cases {
 		if _, err := SealData(aead, p); err == nil {
@@ -227,9 +261,15 @@ func TestOpenRejectsBadPlaintext(t *testing.T) {
 	emptyMessage[0] = byte(FlagMessage)
 	emptyMessage[10] = 0x01 // a valid one-cell message, apart from len 0
 
-	var dummyWithLen [PlaintextSize]byte
-	dummyWithLen[0] = byte(FlagDummy)
-	binary.BigEndian.PutUint16(dummyWithLen[1:3], 1)
+	var dummyNameTooLong [PlaintextSize]byte
+	dummyNameTooLong[0] = byte(FlagDummy)
+	binary.BigEndian.PutUint16(dummyNameTooLong[1:3], DisplayNameMaxLen+1)
+	copy(dummyNameTooLong[11:], bytes.Repeat([]byte{'n'}, DisplayNameMaxLen+1))
+
+	var dummyNameNotUTF8 [PlaintextSize]byte
+	dummyNameNotUTF8[0] = byte(FlagDummy)
+	binary.BigEndian.PutUint16(dummyNameNotUTF8[1:3], 1)
+	dummyNameNotUTF8[11] = 0xff
 
 	var badLast [PlaintextSize]byte
 	badLast[0] = byte(FlagMessage)
@@ -238,11 +278,12 @@ func TestOpenRejectsBadPlaintext(t *testing.T) {
 	badLast[11] = 'x'
 
 	cases := map[string][PlaintextSize]byte{
-		"invalid flag":        badFlag,
-		"len over PayloadMax": badLen,
-		"message with len 0":  emptyMessage,
-		"dummy with len 1":    dummyWithLen,
-		"last not 0 or 1":     badLast,
+		"invalid flag":         badFlag,
+		"len over PayloadMax":  badLen,
+		"message with len 0":   emptyMessage,
+		"dummy with len 33":    dummyNameTooLong,
+		"dummy name not UTF-8": dummyNameNotUTF8,
+		"last not 0 or 1":      badLast,
 	}
 	for name, pt := range cases {
 		_, err := OpenData(aead, sealRaw(aead, pt))
@@ -381,6 +422,44 @@ func TestSplitBody(t *testing.T) {
 		if !bytes.Equal(bytes.Join(pieces, nil), body) {
 			t.Errorf("%d-byte body: the pieces don't join back into the body", c.size)
 		}
+	}
+}
+
+func TestFragmentCutMidCharacter(t *testing.T) {
+	// SplitBody cuts at a byte count, so a multi-byte character can end up split over two fragments.
+	// A fragment is not text on its own: only the reassembled body is checked as UTF-8.
+	aead := newTestAEAD(t)
+	text := strings.Repeat("ø", 500)
+
+	body, err := BuildBody("al", text) // "ø" starts at odd offsets, so the cut at PayloadMaxSize lands mid-character
+	if err != nil {
+		t.Fatalf("BuildBody: %v", err)
+	}
+	pieces := SplitBody(body)
+	if utf8.Valid(pieces[0]) {
+		t.Fatal("the first piece is valid UTF-8, so this test no longer splits a character")
+	}
+
+	var joined []byte
+	for i, piece := range pieces {
+		sent := Plaintext{Flag: FlagMessage, Payload: piece, Sender: [4]byte{1, 2, 3, 4}, FragmentIndex: byte(i), Last: i == len(pieces)-1}
+		sealed, err := SealData(aead, sent)
+		if err != nil {
+			t.Fatalf("piece %d: SealData: %v", i, err)
+		}
+		got, err := OpenData(aead, sealed)
+		if err != nil {
+			t.Fatalf("piece %d: OpenData: %v", i, err)
+		}
+		joined = append(joined, got.Payload...)
+	}
+
+	name, gotText, err := ParseBody(joined)
+	if err != nil {
+		t.Fatalf("ParseBody: %v", err)
+	}
+	if name != "al" || gotText != text {
+		t.Errorf("got (%q, %d bytes of text), want (%q, %d bytes of text)", name, len(gotText), "al", len(text))
 	}
 }
 

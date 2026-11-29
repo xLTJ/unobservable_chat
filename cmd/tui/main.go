@@ -30,6 +30,10 @@ type statusMsg string
 type sessionEndedMsg struct {
 	err error
 }
+type presenceMsg struct {
+	kind string
+	name string
+}
 
 // flags (until a prompt is implemented in the TUI)
 var name = flag.String("name", "Anonymous", "name to display")
@@ -62,6 +66,7 @@ func run() error {
 		RelayHost:    *relayHost,
 		SocksAddress: *socksAddress,
 		OnMessage:    func(senderName, text string) { program.Send(receivedMsg{senderName, text}) },
+		OnPresence:   func(kind, name string) { program.Send(presenceMsg{kind, name}) },
 	}
 
 	// set up the session
@@ -92,14 +97,15 @@ func run() error {
 }
 
 type model struct {
-	messagePane  viewport.Model
-	input        textarea.Model
-	messageLines []string
-	outgoing     chan<- []byte // channel for outgoing messages, send-only, from session.Session
-	roomName     string
-	displayName  string
-	windowWidth  int
-	sessionErr   error // set when session ends
+	messagePane   viewport.Model
+	input         textarea.Model
+	messageLines  []string
+	outgoing      chan<- []byte // channel for outgoing messages, send-only, from session.Session
+	roomName      string
+	displayName   string
+	windowWidth   int
+	sessionErr    error // set when session ends
+	othersPresent int   // number of other people in the room
 }
 
 func newModel(outgoing chan<- []byte, roomName, displayName string) *model {
@@ -191,6 +197,19 @@ func (m *model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 	case sessionEndedMsg:
 		m.sessionErr = msg.err
 		return m, tea.Quit
+	case presenceMsg:
+		switch msg.kind {
+		case "joined":
+			m.addMessageLine(systemStyle.Render("[SYSTEM] " + msg.name + " joined"))
+			m.othersPresent++
+		case "here":
+			m.addMessageLine(systemStyle.Render("[SYSTEM] " + msg.name + " is here"))
+			m.othersPresent++
+		case "left":
+			m.addMessageLine(systemStyle.Render("[SYSTEM] " + msg.name + " left"))
+			m.othersPresent--
+		}
+		return m, nil
 	}
 
 	// send everything else to the input field
@@ -200,7 +219,9 @@ func (m *model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 }
 
 func (m *model) View() tea.View {
-	statusLine := statusStyle.Width(m.windowWidth).Render(m.roomName + " // joined as " + statusNameStyle.Render(m.displayName))
+	statusLine := statusStyle.Width(m.windowWidth).Render(
+		fmt.Sprintf("%s [connected users: %d] // joined as %s", m.roomName, m.othersPresent+1, statusNameStyle.Render(m.displayName)),
+	)
 	paneView := m.messagePane.View()
 	view := tea.NewView(statusLine + "\n" + paneView + "\n" + m.input.View())
 	inputCursor := m.input.Cursor()

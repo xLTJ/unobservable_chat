@@ -13,6 +13,12 @@ const (
 	// 8 is chosen so that for a max of 7 other users, there is always one spare slot for a backlog to be drained
 	RelayDownstreamCellAmount = RoomCap
 
+	// LeaveAfterCells is how many missed cells a user has to have before they are considered left.
+	LeaveAfterCells = 10 * RelayDownstreamCellAmount
+
+	// HereWithinCells is for how many cells a newly joined user assumes that seen users were here before them
+	HereWithinCells = 2 * RelayDownstreamCellAmount
+
 	// MessageMaxLen is the maximum length of a message
 	MessageMaxLen = 4096
 

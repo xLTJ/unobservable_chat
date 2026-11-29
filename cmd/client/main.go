@@ -55,6 +55,7 @@ func run() error {
 		SocksAddress: *socksAddress,
 		TimingLog:    timingLog,
 		OnMessage:    func(senderName, text string) { fmt.Printf("%s: %s\n", senderName, text) },
+		OnPresence:   func(kind, name string) { log.Printf("%s %s", name, kind) },
 	}
 
 	activeSession, err := config.Start()

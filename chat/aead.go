@@ -28,8 +28,11 @@ func SealData(aead cipher.AEAD, p Plaintext) (Frame, error) {
 	if p.Flag == FlagMessage && len(p.Payload) == 0 {
 		return Frame{}, fmt.Errorf("payload too short: %d", len(p.Payload))
 	}
-	if p.Flag == FlagDummy && len(p.Payload) != 0 {
-		return Frame{}, fmt.Errorf("dummy payload has %d bytes, want 0", len(p.Payload))
+	if p.Flag == FlagDummy && len(p.Payload) > DisplayNameMaxLen {
+		return Frame{}, fmt.Errorf("dummy payload too long: %d", len(p.Payload))
+	}
+	if p.Flag == FlagDummy && !utf8.ValidString(string(p.Payload)) {
+		return Frame{}, fmt.Errorf("invalid payload")
 	}
 
 	var plaintextArray [PlaintextSize]byte
@@ -130,7 +133,7 @@ func ParseBody(body []byte) (name, text string, err error) {
 	if !utf8.ValidString(text) {
 		return "", "", fmt.Errorf("invalid text")
 	}
-	
+
 	return
 }
 
@@ -191,8 +194,14 @@ func OpenData(aead cipher.AEAD, f Frame) (Plaintext, error) {
 	if plaintext.Flag == FlagMessage && payloadLength == 0 {
 		return Plaintext{}, fmt.Errorf("payload too short: %d", payloadLength)
 	}
-	if plaintext.Flag == FlagDummy && payloadLength != 0 {
-		return Plaintext{}, fmt.Errorf("dummy payload has %d bytes, want 0", payloadLength)
+	if plaintext.Flag == FlagDummy {
+		if payloadLength > DisplayNameMaxLen {
+			return Plaintext{}, fmt.Errorf("dummy payload is too large: %d", payloadLength)
+		}
+		dummyName := string(plaintextBytes[:payloadLength])
+		if !utf8.ValidString(string(plaintextBytes[:payloadLength])) {
+			return Plaintext{}, fmt.Errorf("invalid dummy name: %q", dummyName)
+		}
 	}
 
 	plaintext.Payload = plaintextBytes[:payloadLength]
