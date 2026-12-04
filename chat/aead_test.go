@@ -73,7 +73,7 @@ func openRaw(t *testing.T, aead cipher.AEAD, f Frame) []byte {
 }
 
 func TestDerivedSizes(t *testing.T) {
-	// SPEC §1: these must add up, or the cell layout is wrong
+	// the size constants must add up, or the cell layout is wrong
 	if PlaintextSize != 437 {
 		t.Errorf("PlaintextSize = %d, want 437", PlaintextSize)
 	}
@@ -185,7 +185,7 @@ func TestSealOpenHeader(t *testing.T) {
 func TestHeaderLayout(t *testing.T) {
 	aead := newTestAEAD(t)
 
-	// a roundtrip passes with any layout that seal and open agree on, so check the bytes against SPEC §3.3
+	// a roundtrip passes with any layout that seal and open agree on, so check the bytes at their fixed offsets
 	p := Plaintext{
 		Flag:          FlagMessage,
 		Payload:       []byte("hi"),
@@ -238,7 +238,7 @@ func TestPayloadMax(t *testing.T) {
 		t.Error("a PayloadMax message came back different")
 	}
 
-	// one more byte is rejected, never truncated (D-044)
+	// one more byte is rejected, never truncated
 	over := bytes.Repeat([]byte{'x'}, PayloadMaxSize+1)
 	if _, err := SealData(aead, Plaintext{Flag: FlagMessage, Payload: over}); err == nil {
 		t.Error("SealData accepted a payload of PayloadMax+1 bytes")
@@ -248,8 +248,8 @@ func TestPayloadMax(t *testing.T) {
 func TestOpenRejectsBadPlaintext(t *testing.T) {
 	aead := newTestAEAD(t)
 
-	// these cells open fine, so the sender had the key, but the plaintext is invalid (SPEC §4 step 3).
-	// offsets from SPEC §3.3: flag 0, len 1–2, sender 3–6, msg 7–8, frag 9, last 10, payload from 11
+	// these cells open fine, so the sender had the key, but the plaintext is invalid.
+	// offsets: flag 0, len 1–2, sender 3–6, msg 7–8, frag 9, last 10, payload from 11
 	var badFlag [PlaintextSize]byte
 	badFlag[0] = byte(FlagMessage) + 1
 
@@ -298,7 +298,7 @@ func TestOpenRejectsBadPlaintext(t *testing.T) {
 }
 
 func TestFillerFrame(t *testing.T) {
-	// SPEC §6.2: a data-type cell with 477 random bytes
+	// relay filler: a data-type cell with 477 random bytes
 	f := MakeFillerFrame()
 	if f.Kind != KindData {
 		t.Errorf("filler kind = %d, want %d", f.Kind, KindData)
@@ -312,7 +312,7 @@ func TestFillerFrame(t *testing.T) {
 }
 
 func TestBuildBodyLayout(t *testing.T) {
-	// SPEC §3.4: name_len | name | text
+	// body layout: name_len | name | text
 	got, err := BuildBody("alice", "hello")
 	if err != nil {
 		t.Fatalf("BuildBody: %v", err)
@@ -349,7 +349,7 @@ func TestBodyRoundtrip(t *testing.T) {
 }
 
 func TestBuildBodyRejects(t *testing.T) {
-	// SPEC §3.4: name 1–NAME_MAX bytes of valid UTF-8, text 1–MAX_MESSAGE bytes
+	// name is 1–NAME_MAX bytes of valid UTF-8, text 1–MAX_MESSAGE bytes
 	cases := map[string]struct{ name, text string }{
 		"empty name":              {"", "hello"},
 		"name over 32 bytes":      {strings.Repeat("n", DisplayNameMaxLen+1), "hello"},
@@ -358,7 +358,7 @@ func TestBuildBodyRejects(t *testing.T) {
 		"empty text":              {"alice", ""},
 		"text over 4096 bytes":    {"alice", strings.Repeat("t", MessageMaxLen+1)},
 		"text not UTF-8":          {"alice", "\xff"},
-		"text cut mid-character":  {"alice", "abc\xc3"}, // what a terminal leaves when it cuts an "ø" in half (SPEC §7.1)
+		"text cut mid-character":  {"alice", "abc\xc3"}, // what a terminal leaves when it cuts an "ø" in half
 	}
 	for what, c := range cases {
 		if _, err := BuildBody(c.name, c.text); err == nil {
@@ -368,7 +368,7 @@ func TestBuildBodyRejects(t *testing.T) {
 }
 
 func TestParseBodyRejects(t *testing.T) {
-	// SPEC §3.4: a body that doesn't parse is dropped and logged
+	// a body that doesn't parse is dropped and logged
 	cases := map[string][]byte{
 		"empty body":            {},
 		"name_len 0":            append([]byte{0}, "hello"...),
@@ -387,7 +387,7 @@ func TestParseBodyRejects(t *testing.T) {
 }
 
 func TestSplitBody(t *testing.T) {
-	// SPEC §1 "Body max": the longest body splits into exactly 10 pieces ("Fragments max")
+	// the longest body splits into exactly 10 pieces, the most a message may have
 	maxBody := 1 + DisplayNameMaxLen + MessageMaxLen
 	longest := make([]int, 0, 10)
 	for range 9 {

@@ -33,7 +33,7 @@ func throughWire(t *testing.T, f Frame) Frame {
 	return f
 }
 
-// onboard runs one join the way SPEC §7.4 does it, both sides in one process, every
+// onboard runs one join the way client and relay do it, both sides in one process, every
 // message through a frame and the wire format. It returns the K_room the joiner got
 // out of the wrap, or OpenWrap's error. Both sides are in testRoom.
 func onboard(t *testing.T, joinerPassword, memberPassword string, kRoom []byte) ([]byte, error) {
@@ -95,7 +95,7 @@ func onboardInRooms(t *testing.T, joinerRoom, memberRoom, joinerPassword, member
 }
 
 func TestHandshakeSizes(t *testing.T) {
-	// SPEC §3.5
+	// handshake cell field sizes
 	for _, tc := range []struct {
 		name      string
 		got, want int
@@ -143,7 +143,7 @@ func TestHandshakeSizesMatchLibrary(t *testing.T) {
 }
 
 func TestSubtypeValues(t *testing.T) {
-	// wire values fixed by SPEC §3.5; 0x00 is not a valid sub-type
+	// wire values fixed by the protocol; 0x00 is not a valid sub-type
 	if SubtypeMsgA != 0x01 {
 		t.Errorf("SubtypeMsgA = %#x, want 0x01", SubtypeMsgA)
 	}
@@ -153,7 +153,7 @@ func TestSubtypeValues(t *testing.T) {
 }
 
 func TestNormalisePassword(t *testing.T) {
-	// PRECIS OpaqueString (RFC 8265, D-069): the same password must give the same bytes
+	// PRECIS OpaqueString (RFC 8265): the same password must give the same bytes
 	for _, tc := range []struct {
 		name, in, want string
 	}{
@@ -186,14 +186,14 @@ func TestNormalisePasswordRejects(t *testing.T) {
 }
 
 func TestControlRoundtrip(t *testing.T) {
-	// 0 to RoomCap-1 is the count; RoomCap means the room is full (SPEC §3.6, D-108)
+	// 0 to RoomCap-1 is the count; RoomCap means the room is full
 	for earlier := 0; earlier <= RoomCap; earlier++ {
 		f := MakeControlFrame(earlier)
 		if f.Kind != KindRelayControl {
 			t.Fatalf("earlier=%d: kind = %d, want %d", earlier, f.Kind, KindRelayControl)
 		}
 
-		// through the wire format: SPEC §3.6 is 0x04 | earlier | zeros
+		// through the wire format: 0x04 | earlier | zeros
 		c, err := f.Encode()
 		if err != nil {
 			t.Fatalf("earlier=%d: Encode: %v", earlier, err)
@@ -235,7 +235,7 @@ func TestMsgARoundtrip(t *testing.T) {
 		t.Fatalf("kind = %d, want %d", f.Kind, KindHandshake)
 	}
 
-	// SPEC §3.5: 0x01 | msgA (48) | zeros
+	// layout: 0x01 | msgA (48) | zeros
 	if f.Body[0] != byte(SubtypeMsgA) {
 		t.Errorf("sub-type byte = %#x, want %#x", f.Body[0], SubtypeMsgA)
 	}
@@ -272,13 +272,13 @@ func TestReplyRoundtrip(t *testing.T) {
 		t.Fatalf("kind = %d, want %d", f.Kind, KindHandshake)
 	}
 
-	// SPEC §3.5: 0x02 | sid (16) | msgB (32) | wrap (72) | zeros (356)
+	// layout: 0x02 | sid (16) | msgB (32) | wrap (72) | zeros (356)
 	end := SubtypeSize + SidSize + MsgBSize + WrapSize
 	want := append([]byte{byte(SubtypeReply)}, sid...)
 	want = append(want, msgB...)
 	want = append(want, wrap...)
 	if !bytes.Equal(f.Body[:end], want) {
-		t.Error("reply fields are not at the offsets in SPEC §3.5")
+		t.Error("reply fields are not at their wire offsets")
 	}
 	if !bytes.Equal(f.Body[end:], make([]byte, BodySize-end)) {
 		t.Error("bytes after the wrap are not all zero")
@@ -297,7 +297,7 @@ func TestReplyRoundtrip(t *testing.T) {
 }
 
 func TestParseHandshakeRejectsUnknownSubtype(t *testing.T) {
-	// SPEC §3.5: any other sub-type is dropped and logged, so parsing must fail
+	// any other sub-type is dropped and logged, so parsing must fail
 	for _, st := range []byte{0x00, 0x03, 0xff} {
 		f := Frame{Kind: KindHandshake}
 		f.Body[0] = st
@@ -319,7 +319,7 @@ func TestOnboardSamePassword(t *testing.T) {
 }
 
 func TestOnboardEquivalentPasswords(t *testing.T) {
-	// "é" typed as one code point and as e + combining accent must onboard (D-069)
+	// "é" typed as one code point and as e + combining accent must onboard
 	kRoom := randomBytes(32)
 	got, err := onboard(t, "cafe\u0301", "caf\u00e9", kRoom)
 	if err != nil {
@@ -349,17 +349,17 @@ func TestCPaceContextStable(t *testing.T) {
 	}
 }
 
-// ------------- W5: hello, room names (SPEC §3.7, D-108, D-109) -------------
+// ------------- hello, room names -------------
 
 func TestHelloConstants(t *testing.T) {
-	// wire values fixed by SPEC §3.7; 0x00 is not a valid mode
+	// wire values fixed by the protocol; 0x00 is not a valid mode
 	if ModePrivate != 0x01 {
 		t.Errorf("ModePrivate = %#x, want 0x01", ModePrivate)
 	}
 	if ModePublic != 0x02 {
 		t.Errorf("ModePublic = %#x, want 0x02", ModePublic)
 	}
-	// one length byte (SPEC §1 derived sizes)
+	// one length byte
 	if RoomNameMaxSize != 255 {
 		t.Errorf("RoomNameMaxSize = %d, want 255", RoomNameMaxSize)
 	}
@@ -370,7 +370,7 @@ func TestHelloConstants(t *testing.T) {
 }
 
 func TestNormaliseRoomName(t *testing.T) {
-	// PRECIS Nickname via CompareKey (RFC 8266, D-109). Expected values checked
+	// PRECIS Nickname via CompareKey (RFC 8266). Expected values checked
 	// against x/text v0.43.0 on 2026-11-11.
 	for _, tc := range []struct {
 		name, in, want string
@@ -399,7 +399,7 @@ func TestNormaliseRoomName(t *testing.T) {
 }
 
 func TestNormaliseRoomNameMeets(t *testing.T) {
-	// the point of D-109: spellings people would treat as the same name give the same bytes
+	// the point of normalising: spellings people would treat as the same name give the same bytes
 	spellings := []string{"Book Club", "book  club ", " BOOK CLUB", "book club", "Ｂｏｏｋ Club"}
 	want, err := NormaliseRoomName(spellings[0])
 	if err != nil {
@@ -435,7 +435,7 @@ func TestNormaliseRoomNameIdempotent(t *testing.T) {
 }
 
 func TestNormaliseRoomNameLength(t *testing.T) {
-	// the limit is on the normalised bytes, not the raw input (SPEC §3.7)
+	// the limit is on the normalised bytes, not the raw input
 	for _, tc := range []struct {
 		name string
 		in   string
@@ -486,7 +486,7 @@ func TestHelloRoundtrip(t *testing.T) {
 				t.Fatalf("kind = %d, want %d", f.Kind, KindHello)
 			}
 
-			// SPEC §3.7: 0x03 | mode | len | name | zeros
+			// layout: 0x03 | mode | len | name | zeros
 			n := len(name)
 			if f.Body[0] != byte(mode) || f.Body[1] != byte(n) {
 				t.Errorf("mode %#x, %d-byte name: body starts % x, want %02x %02x", mode, n, f.Body[:2], byte(mode), byte(n))
@@ -528,7 +528,7 @@ func TestMakeHelloFrameRejects(t *testing.T) {
 }
 
 func TestParseHelloRejects(t *testing.T) {
-	// the relay closes a connection whose first cell doesn't parse (SPEC §6.1)
+	// the relay closes a connection whose first cell doesn't parse
 	for _, k := range []Kind{KindData, KindHandshake, KindRelayControl} {
 		f := Frame{Kind: k}
 		f.Body[0], f.Body[1], f.Body[2] = byte(ModePrivate), 1, 'x'
@@ -551,7 +551,7 @@ func TestParseHelloRejects(t *testing.T) {
 }
 
 func TestOnboardEquivalentRoomNames(t *testing.T) {
-	// two spellings of one room name, normalised on each side, must still onboard (D-109)
+	// two spellings of one room name, normalised on each side, must still onboard
 	joinerRoom, err := NormaliseRoomName("Book Club")
 	if err != nil {
 		t.Fatal(err)

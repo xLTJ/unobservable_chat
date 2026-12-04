@@ -62,7 +62,7 @@ func TestInvalidKind(t *testing.T) {
 		}
 	}
 
-	// an all-zero cell must be rejected (SPEC §3.1)
+	// an all-zero cell must be rejected
 	if _, err := Decode(Cell{}); err == nil {
 		t.Error("Decode accepted an all-zero cell")
 	}
@@ -89,7 +89,7 @@ func TestReadCellPartialReads(t *testing.T) {
 		}
 	}
 
-	// a clean close between cells is io.EOF (SPEC §2)
+	// a clean close between cells is io.EOF
 	if _, err := ReadCell(r); !errors.Is(err, io.EOF) {
 		t.Errorf("after the last cell: got %v, want io.EOF", err)
 	}
@@ -111,7 +111,7 @@ func TestReadCellTruncated(t *testing.T) {
 		t.Error("first cell: got different bytes")
 	}
 
-	// a close mid-cell is an error, not a clean end (SPEC §2)
+	// a close mid-cell is an error, not a clean end
 	if _, err := ReadCell(&stream); !errors.Is(err, io.ErrUnexpectedEOF) {
 		t.Errorf("half cell: got %v, want io.ErrUnexpectedEOF", err)
 	}
