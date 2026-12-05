@@ -247,7 +247,6 @@ func handleUser(u *user, r *relay) {
 		verboseLog("Error: Failed to read from connection: %v", err)
 		return
 	}
-	verboseLog("Received hello cell: %s\n", helloCell)
 
 	helloFrame, err := chat.Decode(helloCell)
 	if err != nil {
@@ -265,6 +264,8 @@ func handleUser(u *user, r *relay) {
 		log.Println("Error: failed to parse hello cell: ", err)
 		return
 	}
+	verboseLog("hello: mode %d, room %q", mode, name)
+
 	u.roomId = roomId{roomName: name, roomMode: mode}
 
 	r.addUser <- u
