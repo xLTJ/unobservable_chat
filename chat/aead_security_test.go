@@ -123,3 +123,47 @@ func TestDummiesDiffer(t *testing.T) {
 		t.Error("two dummies sealed in a row had the same nonce")
 	}
 }
+
+var controlCharacterCases = []struct {
+	description string
+	name        string
+	text        string
+	wantRefused bool
+}{
+	{description: "clean name and text", name: "alice", text: "hello", wantRefused: false},
+	{description: "ESC in the name", name: "alice\x1b[31m", text: "hello", wantRefused: true},
+	{description: "ESC in the text", name: "alice", text: "red \x1b[31mred", wantRefused: true},
+}
+
+// TestParseBodyRejectsControlCharacters checks that ParseBody drops a body with a
+// control character in the name or in the text
+func TestParseBodyRejectsControlCharacters(t *testing.T) {
+	for _, testCase := range controlCharacterCases {
+		var body []byte
+		body = append(body, byte(len(testCase.name)))
+		body = append(body, testCase.name...)
+		body = append(body, testCase.text...)
+
+		_, _, err := ParseBody(body)
+		if testCase.wantRefused && err == nil {
+			t.Errorf("%s: parsed a body with a control character in the name or in the text: %v", testCase.description, err)
+		}
+		if !testCase.wantRefused && err != nil {
+			t.Errorf("%s: failed to parse a body with a clean name and text: %v", testCase.description, err)
+		}
+	}
+}
+
+// TestBuildBodyRefusesControlCharacters checks that BuildBody refuses a control
+// character in the name or in the text
+func TestBuildBodyRefusesControlCharacters(t *testing.T) {
+	for _, testCase := range controlCharacterCases {
+		_, err := BuildBody(testCase.name, testCase.text)
+		if testCase.wantRefused && err == nil {
+			t.Errorf("%s: built a body with a control character in the name or in the text: %v", testCase.description, err)
+		}
+		if !testCase.wantRefused && err != nil {
+			t.Errorf("%s: failed to build a body with a clean name and text: %v", testCase.description, err)
+		}
+	}
+}

@@ -6,6 +6,7 @@ import (
 	"encoding/binary"
 	"errors"
 	"fmt"
+	"unicode"
 	"unicode/utf8"
 )
 
@@ -31,8 +32,11 @@ func SealData(aead cipher.AEAD, p Plaintext) (Frame, error) {
 	if p.Flag == FlagDummy && len(p.Payload) > DisplayNameMaxLen {
 		return Frame{}, fmt.Errorf("dummy payload too long: %d", len(p.Payload))
 	}
-	if p.Flag == FlagDummy && !utf8.ValidString(string(p.Payload)) {
-		return Frame{}, fmt.Errorf("invalid payload")
+
+	if p.Flag == FlagDummy {
+		if err := ValidateText(string(p.Payload)); err != nil {
+			return Frame{}, fmt.Errorf("invalid payload: %v", err)
+		}
 	}
 
 	var plaintextArray [PlaintextSize]byte
@@ -89,12 +93,11 @@ func BuildBody(name, text string) ([]byte, error) {
 		return nil, fmt.Errorf("name or text too long")
 	}
 
-	if !utf8.ValidString(text) {
-		return nil, fmt.Errorf("invalid text")
+	if err := ValidateText(text); err != nil {
+		return nil, fmt.Errorf("invalid text: %v", err)
 	}
-
-	if !utf8.ValidString(name) {
-		return nil, fmt.Errorf("invalid name")
+	if err := ValidateText(name); err != nil {
+		return nil, fmt.Errorf("invalid name: %v", err)
 	}
 
 	// finally, we can actually build the body
@@ -122,16 +125,16 @@ func ParseBody(body []byte) (name, text string, err error) {
 	text = string(body[1+nameLen:])
 
 	// invalid name? death
-	if !utf8.ValidString(name) {
-		return "", "", fmt.Errorf("invalid name: %q", name)
+	if err := ValidateText(name); err != nil {
+		return "", "", fmt.Errorf("invalid name: %v", err)
 	}
 
 	// invalid text? believe it or not, death
 	if len(text) > MessageMaxLen || len(text) == 0 {
 		return "", "", fmt.Errorf("invalid text length: %d", len(text))
 	}
-	if !utf8.ValidString(text) {
-		return "", "", fmt.Errorf("invalid text")
+	if err := ValidateText(text); err != nil {
+		return "", "", fmt.Errorf("invalid text: %v", err)
 	}
 
 	return
@@ -199,12 +202,26 @@ func OpenData(aead cipher.AEAD, f Frame) (Plaintext, error) {
 			return Plaintext{}, fmt.Errorf("dummy payload is too large: %d", payloadLength)
 		}
 		dummyName := string(plaintextBytes[:payloadLength])
-		if !utf8.ValidString(string(plaintextBytes[:payloadLength])) {
-			return Plaintext{}, fmt.Errorf("invalid dummy name: %q", dummyName)
+		if err := ValidateText(dummyName); err != nil {
+			return Plaintext{}, fmt.Errorf("invalid dummy name: %v", err)
 		}
 	}
 
 	plaintext.Payload = plaintextBytes[:payloadLength]
 
 	return plaintext, nil
+}
+
+func ValidateText(s string) error {
+	if !utf8.ValidString(s) {
+		return fmt.Errorf("invalid text: %q", s)
+	}
+
+	for i, character := range s {
+		if unicode.IsControl(character) {
+			return fmt.Errorf("invalid character at position %d in %q", i, s)
+		}
+	}
+
+	return nil
 }

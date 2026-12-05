@@ -6,7 +6,6 @@ import (
 	"log"
 	"net"
 	"time"
-	"unicode/utf8"
 
 	"filippo.io/cpace"
 	"github.com/xLTJ/unobservable_chat/chat"
@@ -73,8 +72,8 @@ func (c Config) Start() (*Session, error) {
 	if len(c.DisplayName) > chat.DisplayNameMaxLen || len(c.DisplayName) == 0 {
 		return nil, fmt.Errorf("invalid display name size: %q", c.DisplayName)
 	}
-	if !utf8.ValidString(c.DisplayName) {
-		return nil, fmt.Errorf("invalid display name: %q", c.DisplayName)
+	if err := chat.ValidateText(c.DisplayName); err != nil {
+		return nil, fmt.Errorf("invalid display name: %v", err)
 	}
 
 	var connection net.Conn

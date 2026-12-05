@@ -8,7 +8,6 @@ import (
 	"net"
 	"os"
 	"time"
-	"unicode/utf8"
 
 	"github.com/xLTJ/unobservable_chat/chat"
 	"golang.org/x/net/proxy"
@@ -75,8 +74,8 @@ func run() error {
 	if len(*name) > chat.DisplayNameMaxLen || len(*name) == 0 {
 		return fmt.Errorf("invalid display name size: %q", *name)
 	}
-	if !utf8.ValidString(*name) {
-		return fmt.Errorf("invalid display name: %q", *name)
+	if err := chat.ValidateText(*name); err != nil {
+		return fmt.Errorf("invalid display name: %v", err)
 	}
 
 	startTime := time.Now()

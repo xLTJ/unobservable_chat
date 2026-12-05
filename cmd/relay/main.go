@@ -89,7 +89,7 @@ func (r *relay) runRooms() {
 			rm.users[u] = true
 			u.arrivalNumber = rm.nextArrivalNumber
 			rm.nextArrivalNumber++
-			log.Printf("added user to room %s\n", u.roomId.roomName)
+			verboseLog("added user to room %s\n", u.roomId.roomName)
 
 		// removing a user from a room
 		case u := <-r.removeUser:
@@ -105,12 +105,12 @@ func (r *relay) runRooms() {
 
 			close(u.outbox)
 			delete(rm.users, u)
-			log.Printf("removed user from room %s\n", u.roomId.roomName)
+			verboseLog("removed user from room %s\n", u.roomId.roomName)
 
 			// if the room is now empty, remove it too
 			if len(rm.users) == 0 {
 				delete(rooms, u.roomId)
-				log.Printf("removed room %s\n", u.roomId.roomName)
+				verboseLog("removed room %s\n", u.roomId.roomName)
 			}
 
 		// receiving a cell from a user and (for data cells) forwarding it to all users in the room
@@ -244,12 +244,10 @@ func handleUser(u *user, r *relay) {
 	// read hello cell from user
 	helloCell, err := chat.ReadCell(u.conn)
 	if err != nil {
-		log.Println("Error: Failed to read from connection: ", err)
+		verboseLog("Error: Failed to read from connection: %v", err)
 		return
 	}
-	if *verboseLogging {
-		log.Printf("Received hello cell: %s\n", helloCell)
-	}
+	verboseLog("Received hello cell: %s\n", helloCell)
 
 	helloFrame, err := chat.Decode(helloCell)
 	if err != nil {
@@ -279,13 +277,9 @@ func receiveCells(u *user, r *relay) {
 	for {
 		cell, err := chat.ReadCell(u.conn)
 		if err != nil {
-			log.Println("Error: Failed to read from connection: ", err)
+			verboseLog("Error: Failed to read from connection: %v", err)
 			r.removeUser <- u
 			break
-		}
-
-		if *verboseLogging {
-			log.Printf("Received cell: %s\n", cell)
 		}
 
 		// relay only forwards data and handshake frames to other users
@@ -328,7 +322,7 @@ func sendCells(u *user, r *relay) {
 					// send the control frame and return
 					_, err := u.conn.Write(bytes.Join(sendBatch, nil))
 					if err != nil {
-						log.Println("Error: failed to write to connection: ", err)
+						verboseLog("Error: failed to write to connection: %v", err)
 						r.removeUser <- u
 						return
 					}
@@ -363,12 +357,19 @@ func sendCells(u *user, r *relay) {
 		// clients takes a fixed number of bytes, so we can do it as a single write and it will get split correctly
 		_, err := u.conn.Write(bytes.Join(sendBatch, nil))
 		if err != nil {
-			log.Println("Error: failed to write to connection: ", err)
+			verboseLog("Error: failed to write to connection: %v", err)
 			r.removeUser <- u
 			return
 		}
 
 		// reset the batch
 		sendBatch = sendBatch[:0]
+	}
+}
+
+// verboseLog logs the formatted message when verbose logging is enabled.
+func verboseLog(format string, args ...any) {
+	if *verboseLogging {
+		log.Printf(format, args...)
 	}
 }
