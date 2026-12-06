@@ -10,3 +10,5 @@
 
 # editor stuff
 .idea/
+.venv/
+__pycache__/
