@@ -40,6 +40,10 @@ def main():
 
         # handle each link separately
         for link in LINKS:
+            # tor runs are missing a link, so in that case just skip the missing one
+            if not (windows["link"] == link).any():
+                continue
+
             # filter by link
             link_training_windows = training_windows[training_windows["link"] == link]
             link_test_windows = test_windows[test_windows["link"] == link]
