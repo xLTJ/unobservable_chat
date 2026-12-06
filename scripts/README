@@ -22,3 +22,27 @@ Leaves in out-dir:
    run.info                        arguments, times and the binaries' build info
 
 Needs dumpcap with capture rights for the current user (e.g. membership of the wireshark group), and the port free.
+## Tor mode: EXP2_ONION=<relay's onion address> scripts/exp2-run.sh ...
+
+Same run, except the talker connects through Tor: through the client tor instance's SOCKS port (127.0.0.1:9052) to
+the relay's onion address. The relay is published by a separate tor instance (HiddenServicePort 9735 127.0.0.1:9735).
+The listener still connects on loopback, so the client tor's connection to its first relay carries the talker alone.
+
+Before the talker starts, the script captures every connection the client tor (the process started as
+'tor -f client.torrc') has that leaves the machine, found with ss, on every interface. Tor builds circuits through
+more than one guard, so after the join it asks the client tor's control port which circuit carries the talker's
+stream and which guard is that circuit's first hop, and records that connection. The run fails if that connection
+closes during the run. The generator starts only after the talker has joined, since joining through an onion service
+takes several seconds.
+
+The client tor needs a control port with cookie authentication, next to its SOCKS port:
+   SocksPort 9052
+   ControlPort 127.0.0.1:9053
+   CookieAuthentication 1
+
+Also leaves in out-dir:
+   tor-capture.pcapng              the client tor's connections to its guards (holds the guards' IP addresses)
+   run.info                        also tor-captured (every connection in the capture), the talker's circuit and
+                                   its first hop, and tor-local-port and tor-remote: the connection that carries it
+
+capture.pcapng is still the relay's view on port 9735; the talker's connection there comes from the service tor.
