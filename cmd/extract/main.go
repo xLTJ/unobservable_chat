@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"log"
 	"math"
+	"net"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -18,11 +19,12 @@ import (
 )
 
 const (
-	captureFileName  = "capture.pcapng"
-	phasesFileName   = "phases.log"
-	talkerFileName   = "talker.timing"
-	listenerFileName = "listener.timing"
-	runInfoFileName  = "run.info"
+	captureFileName    = "capture.pcapng"
+	torCaptureFileName = "tor-capture.pcapng"
+	phasesFileName     = "phases.log"
+	talkerFileName     = "talker.timing"
+	listenerFileName   = "listener.timing"
+	runInfoFileName    = "run.info"
 )
 
 type segment struct {
@@ -38,6 +40,7 @@ type window struct {
 }
 
 var windowLength = flag.Duration("window", 10*time.Second, "length of one window")
+var torMode = flag.Bool("tor", false, "whether the capture was done over tor")
 
 func main() {
 	flag.Parse()
@@ -49,7 +52,7 @@ func main() {
 }
 func run(runDirectories []string) error {
 	if len(runDirectories) == 0 {
-		return fmt.Errorf("usage: extract [-window 10s] <run-dir>...")
+		return fmt.Errorf("usage: extract [-window 10s] [-tor] <run-dir>...")
 	}
 
 	if *windowLength <= 0 {
@@ -78,8 +81,21 @@ func extractRun(runDirectory string, csvWriter *csv.Writer) error {
 	runName := filepath.Base(runDirectory)
 	windowMicros := windowLength.Microseconds()
 
+	captureFileToRead := captureFileName
+	if *torMode {
+		captureFileToRead = torCaptureFileName
+		// check if the tor capture file actually exists
+		_, err := os.Stat(filepath.Join(runDirectory, torCaptureFileName))
+		if err != nil {
+			if os.IsNotExist(err) {
+				return fmt.Errorf("tor capture file not found in %s", runDirectory)
+			}
+			return fmt.Errorf("failed to check if tor capture file exists: %v", err)
+		}
+	}
+
 	// parse all the files
-	segments, err := parseCaptureFile(filepath.Join(runDirectory, captureFileName))
+	segments, err := parseCaptureFile(filepath.Join(runDirectory, captureFileToRead))
 	if err != nil {
 		return fmt.Errorf("failed to read segments: %v", err)
 	}
@@ -95,30 +111,43 @@ func extractRun(runDirectory string, csvWriter *csv.Writer) error {
 	if err != nil {
 		return fmt.Errorf("failed to read listener timings log: %v", err)
 	}
-	seed, build, err := parseRunInfo(filepath.Join(runDirectory, runInfoFileName))
+	seed, build, torLocalPort, torGuardPort, err := parseRunInfo(filepath.Join(runDirectory, runInfoFileName), *torMode)
 	if err != nil {
 		return fmt.Errorf("failed to read run info: %v", err)
 	}
-
-	// get the connection ports
-	listenerPort, talkerPort, err := findConnections(segments, listenerHelloTime, talkerHelloTime)
-	if err != nil {
-		return fmt.Errorf("failed to find connections: %v", err)
-	}
-
-	// build the two links
-	talkerUpLink := linkSegments(segments, talkerPort, chat.DefaultPort)
-	listenerDownLink := linkSegments(segments, chat.DefaultPort, listenerPort)
 
 	type link struct {
 		name         string
 		segments     []segment
 		messageTimes []int64
 	}
+	var links []link
 
-	links := []link{
-		{"talker-up", talkerUpLink, talkerMessageTimes},
-		{"listener-down", listenerDownLink, listenerMessageTimes},
+	if *torMode {
+		// tor mode only looks at the talker link
+		talkerUpLink := linkSegments(segments, torLocalPort, torGuardPort)
+		if len(talkerUpLink) == 0 {
+			return fmt.Errorf("no segments matching the ports found in the session")
+		}
+
+		links = []link{
+			{"talker-up", talkerUpLink, talkerMessageTimes},
+		}
+	} else {
+		// get the connection ports
+		listenerPort, talkerPort, err := findConnections(segments, listenerHelloTime, talkerHelloTime)
+		if err != nil {
+			return fmt.Errorf("failed to find connections: %v", err)
+		}
+
+		// build the two links
+		talkerUpLink := linkSegments(segments, talkerPort, chat.DefaultPort)
+		listenerDownLink := linkSegments(segments, chat.DefaultPort, listenerPort)
+
+		links = []link{
+			{"talker-up", talkerUpLink, talkerMessageTimes},
+			{"listener-down", listenerDownLink, listenerMessageTimes},
+		}
 	}
 
 	// go over each link
@@ -320,23 +349,39 @@ func parseTimingsLog(filePath, direction string) (messageTimes []int64, helloTim
 	return messageTimes, helloTime, nil
 }
 
-// parseRunInfo reads the run info file and returns the seed and build number
-func parseRunInfo(filePath string) (seed uint64, build string, err error) {
+// parseRunInfo reads the run info file and returns the seed and build number.
+// in tor mode it also returns local and guard port
+func parseRunInfo(filePath string, parseTorInfo bool) (seed uint64, build, torLocalPort, torGuardPort string,
+	err error) {
 	runInfo, err := os.Open(filePath)
 	if err != nil {
-		return 0, "", fmt.Errorf("failed to open run info: %v", err)
+		return 0, "", "", "", fmt.Errorf("failed to open run info: %v", err)
 	}
 	defer func() { _ = runInfo.Close() }()
 
 	scanner := bufio.NewScanner(runInfo)
 	for scanner.Scan() {
 		line := scanner.Text()
-		if strings.HasPrefix(line, "seed: ") {
-			seed, err = strconv.ParseUint(strings.TrimPrefix(line, "seed: "), 10, 64)
+		if after, ok := strings.CutPrefix(line, "seed: "); ok {
+			seed, err = strconv.ParseUint(after, 10, 64)
 			if err != nil {
-				return 0, "", fmt.Errorf("failed to parse seed: %v", err)
+				return 0, "", "", "", fmt.Errorf("failed to parse seed: %v", err)
 			}
 			continue
+		}
+
+		if parseTorInfo {
+			if after, ok := strings.CutPrefix(line, "tor-local-port: "); ok {
+				torLocalPort = after
+				continue
+			}
+			if after, ok := strings.CutPrefix(line, "tor-remote: "); ok {
+				_, torGuardPort, err = net.SplitHostPort(after)
+				if err != nil {
+					return 0, "", "", "", fmt.Errorf("failed to parse tor-remote: %v", err)
+				}
+				continue
+			}
 		}
 
 		if strings.Contains(line, "-tags=nocover") {
@@ -345,15 +390,21 @@ func parseRunInfo(filePath string) (seed uint64, build string, err error) {
 	}
 
 	if err := scanner.Err(); err != nil {
-		return 0, "", fmt.Errorf("failed to read run info: %v", err)
+		return 0, "", "", "", fmt.Errorf("failed to read run info: %v", err)
 	}
 	if seed == 0 {
-		return 0, "", fmt.Errorf("seed not found in run info")
+		return 0, "", "", "", fmt.Errorf("seed not found in run info")
 	}
 	if build == "" {
 		build = "cover"
 	}
-	return seed, build, nil
+	if parseTorInfo && torLocalPort == "" {
+		return 0, "", "", "", fmt.Errorf("tor-local-port not found in run info")
+	}
+	if parseTorInfo && torGuardPort == "" {
+		return 0, "", "", "", fmt.Errorf("tor-remote not found in run info")
+	}
+	return seed, build, torLocalPort, torGuardPort, nil
 }
 
 // findConnections returns the listener and talker client ports
