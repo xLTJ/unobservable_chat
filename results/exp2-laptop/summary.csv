@@ -1,0 +1,7 @@
+build,link,features,train_sessions,test_sessions,test_active,test_idle,kept_features,iterations,auc,ci_low,ci_high,verdict
+cover,talker-up,timing,20,10,129,171,2,2,0.46080964685615844,0.38936982547804533,0.5291174702841448,pass
+cover,talker-up,volume,20,10,129,171,0,2,0.5,0.5,0.5,pass
+cover,talker-up,all,20,10,129,171,2,2,0.46080964685615844,0.3953609415781671,0.5304180946368445,pass
+cover,listener-down,timing,20,10,131,169,2,3,0.5731062830299471,0.516661711475053,0.6260791165434278,fail
+cover,listener-down,volume,20,10,131,169,0,2,0.5,0.5,0.5,pass
+cover,listener-down,all,20,10,131,169,2,3,0.5731062830299471,0.5141986325927573,0.6246423072328244,fail
