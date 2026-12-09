@@ -70,3 +70,7 @@ It kinda sucks and is only meant for testing; use `bin/tui` under normal circums
 
 Just like the TUI, without `-relay` and `-socks`, the client connects to a relay on `127.0.0.1:9735` directly, without 
 Tor.
+
+## Note
+`cmd/naive`, `cmd/attack`, `cmd/generator`, `cmd/extract`, `classify/` and the nocover build 
+are evaluation tools for the report's experiments. Never use naive or nocover to chat.
