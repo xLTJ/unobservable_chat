@@ -42,7 +42,7 @@ SafeSocks 1
 Start both, then the relay:
 
 ```sh
-tor -f service.torrc
+tor -f server.torrc
 tor -f client.torrc
 bin/relay
 ```
