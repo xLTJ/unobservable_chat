@@ -25,7 +25,7 @@ Create these two files:
 **server.torrc**
 
 ```
-DataDirectory <dir, e.g. ~/tor/service-data>
+DataDirectory <dir, e.g. ~/tor/server-data>
 SocksPort 0
 HiddenServiceDir <dir, e.g. ~/tor/hs>
 HiddenServicePort 9735 127.0.0.1:9735
