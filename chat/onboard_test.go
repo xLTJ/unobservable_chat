@@ -33,67 +33,6 @@ func throughWire(t *testing.T, f Frame) Frame {
 	return f
 }
 
-// onboard runs one join the way client and relay do it, both sides in one process, every
-// message through a frame and the wire format. It returns the K_room the joiner got
-// out of the wrap, or OpenWrap's error. Both sides are in testRoom.
-func onboard(t *testing.T, joinerPassword, memberPassword string, kRoom []byte) ([]byte, error) {
-	t.Helper()
-	return onboardInRooms(t, testRoom, testRoom, joinerPassword, memberPassword, kRoom)
-}
-
-// onboardInRooms is onboard with each side's room name given. The names go into the
-// CPace context as they are, so pass them already normalised.
-func onboardInRooms(t *testing.T, joinerRoom, memberRoom, joinerPassword, memberPassword string, kRoom []byte) ([]byte, error) {
-	t.Helper()
-	joinerPw, err := NormalisePassword(joinerPassword)
-	if err != nil {
-		t.Fatalf("joiner NormalisePassword: %v", err)
-	}
-	memberPw, err := NormalisePassword(memberPassword)
-	if err != nil {
-		t.Fatalf("member NormalisePassword: %v", err)
-	}
-
-	// joiner: msgA
-	msgA, state, err := cpace.Start(joinerPw, MakeCpaceContext(joinerRoom))
-	if err != nil {
-		t.Fatalf("Start: %v", err)
-	}
-	f := throughWire(t, MakeMsgAFrame(msgA))
-
-	// member: parse, exchange, wrap, reply
-	h, err := ParseHandshake(f)
-	if err != nil || h.Subtype != SubtypeMsgA {
-		t.Fatalf("member parsing msgA: sub-type %#x, err %v", h.Subtype, err)
-	}
-	msgB, memberISK, err := cpace.Exchange(memberPw, MakeCpaceContext(memberRoom), h.MsgA)
-	if err != nil {
-		t.Fatalf("Exchange: %v", err)
-	}
-	wrap, err := SealWrap(memberISK, kRoom)
-	if err != nil {
-		t.Fatalf("SealWrap: %v", err)
-	}
-	if len(wrap) != WrapSize {
-		t.Fatalf("SealWrap returned %d bytes, want WrapSize %d", len(wrap), WrapSize)
-	}
-	f = throughWire(t, MakeReplyFrame(h.MsgA[:SidSize], msgB, wrap))
-
-	// joiner: parse, match the sid, finish, unwrap
-	h, err = ParseHandshake(f)
-	if err != nil || h.Subtype != SubtypeReply {
-		t.Fatalf("joiner parsing reply: sub-type %#x, err %v", h.Subtype, err)
-	}
-	if !bytes.Equal(h.Sid, msgA[:SidSize]) {
-		t.Fatal("the reply's sid is not the joiner's")
-	}
-	joinerISK, err := state.Finish(h.MsgB)
-	if err != nil {
-		t.Fatalf("Finish: %v", err)
-	}
-	return OpenWrap(joinerISK, h.Wrap)
-}
-
 func TestHandshakeSizes(t *testing.T) {
 	// handshake cell field sizes
 	for _, tc := range []struct {
@@ -309,7 +248,7 @@ func TestParseHandshakeRejectsUnknownSubtype(t *testing.T) {
 
 func TestOnboardSamePassword(t *testing.T) {
 	kRoom := randomBytes(32)
-	got, err := onboard(t, "correct horse battery staple", "correct horse battery staple", kRoom)
+	got, err := join(t, testRoom, testRoom, "correct horse battery staple", "correct horse battery staple", kRoom)
 	if err != nil {
 		t.Fatalf("OpenWrap: %v", err)
 	}
@@ -321,7 +260,7 @@ func TestOnboardSamePassword(t *testing.T) {
 func TestOnboardEquivalentPasswords(t *testing.T) {
 	// "é" typed as one code point and as e + combining accent must onboard
 	kRoom := randomBytes(32)
-	got, err := onboard(t, "cafe\u0301", "caf\u00e9", kRoom)
+	got, err := join(t, testRoom, testRoom, "cafe\u0301", "caf\u00e9", kRoom)
 	if err != nil {
 		t.Fatalf("OpenWrap: %v", err)
 	}
@@ -561,7 +500,7 @@ func TestOnboardEquivalentRoomNames(t *testing.T) {
 		t.Fatal(err)
 	}
 	kRoom := randomBytes(32)
-	got, err := onboardInRooms(t, joinerRoom, memberRoom, "pw", "pw", kRoom)
+	got, err := join(t, joinerRoom, memberRoom, "pw", "pw", kRoom)
 	if err != nil {
 		t.Fatalf("OpenWrap: %v", err)
 	}

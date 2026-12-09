@@ -10,12 +10,84 @@ import (
 	"golang.org/x/crypto/chacha20poly1305"
 )
 
+// join simulates a CPace room join handshake and returns the unwrapped room key or an error.
+func join(t *testing.T, joinerRoom, memberRoom, joinerPassword, memberPassword string, kRoom []byte) ([]byte, error) {
+	t.Helper()
+
+	// normalize the passwords
+	joinerPassword, err := NormalisePassword(joinerPassword)
+	if err != nil {
+		t.Fatalf("joiner NormalisePassword: %v", err)
+	}
+	memberPassword, err = NormalisePassword(memberPassword)
+	if err != nil {
+		t.Fatalf("member NormalisePassword: %v", err)
+	}
+
+	// simulate the joiner: msgA and the CPace state
+	msgA, cpaceState, err := cpace.Start(joinerPassword, MakeCpaceContext(joinerRoom))
+	if err != nil {
+		t.Fatalf("joiner Start: %v", err)
+	}
+
+	// simulate sending the msgA to the member: encode + decode
+	msgAFrame := MakeMsgAFrame(msgA)
+	msgACell, err := msgAFrame.Encode()
+	if err != nil {
+		t.Fatalf("joiner Encode: %v", err)
+	}
+	msgAFrame, err = Decode(msgACell)
+	if err != nil {
+		t.Fatalf("joiner Decode: %v", err)
+	}
+
+	// simulate the member: parse, exchange, wrap, reply
+	handShake, err := ParseHandshake(msgAFrame)
+	if err != nil || handShake.Subtype != SubtypeMsgA {
+		t.Fatalf("member parsing msgA: sub-type %x, err %v", handShake.Subtype, err)
+	}
+	msgB, memberISK, err := cpace.Exchange(memberPassword, MakeCpaceContext(memberRoom), handShake.MsgA)
+	if err != nil {
+		t.Fatalf("member Exchange: %v", err)
+	}
+	wrap, err := SealWrap(memberISK, kRoom)
+	if err != nil {
+		t.Fatalf("SealWrap: %v", err)
+	}
+
+	// simulate sending the reply back to the joiner: encode + decode
+	replyFrame := MakeReplyFrame(handShake.Sid, msgB, wrap)
+	replyCell, err := replyFrame.Encode()
+	if err != nil {
+		t.Fatalf("member Encode: %v", err)
+	}
+	replyFrame, err = Decode(replyCell)
+	if err != nil {
+		t.Fatalf("member Decode: %v", err)
+	}
+
+	// simulate the joiner: parse, match sid, finish, unwrap
+	handShake, err = ParseHandshake(replyFrame)
+	if err != nil || handShake.Subtype != SubtypeReply {
+		t.Fatalf("joiner parsing reply: sub-type %x, err %v", handShake.Subtype, err)
+	}
+	if !bytes.Equal(handShake.Sid, msgA[:SidSize]) {
+		t.Fatal("the reply's sid is not the joiner's")
+	}
+	joinerISK, err := cpaceState.Finish(handShake.MsgB)
+	if err != nil {
+		t.Fatalf("joiner Finish: %v", err)
+	}
+	return OpenWrap(joinerISK, handShake.Wrap)
+}
+
 // TestOnboardWrongPasswordRefused checks that a joiner with the wrong password gets no K_room.
 func TestOnboardWrongPasswordRefused(t *testing.T) {
 	kRoom := randomBytes(32)
 
 	// control test with the same password
-	got, err := onboard(t, "gleeb glorp strong password", "gleeb glorp strong password", kRoom)
+	got, err := join(t, "glorp squat", "glorp squat", "gleeb glorp strong password", "gleeb glorp strong password",
+		kRoom)
 	if err != nil {
 		t.Fatalf("OpenWrap: %v", err)
 	}
@@ -24,7 +96,7 @@ func TestOnboardWrongPasswordRefused(t *testing.T) {
 	}
 
 	// now with different passwords
-	got, err = onboard(t, "gleeb glorp strong password", "wrong password", kRoom)
+	got, err = join(t, "glorp squat", "glorp squat", "gleeb glorp strong password", "wrong password", kRoom)
 	if err == nil {
 		t.Errorf("the joiner got the same K_room with the wrong password")
 	}
@@ -33,7 +105,7 @@ func TestOnboardWrongPasswordRefused(t *testing.T) {
 	}
 
 	// and where the difference is only in case
-	got, err = onboard(t, "glorp", "Glorp", kRoom)
+	got, err = join(t, "glorp squat", "glorp squat", "glorp", "Glorp", kRoom)
 	if err == nil {
 		t.Errorf("the joiner got the same K_room with the wrong password")
 	}
@@ -42,7 +114,7 @@ func TestOnboardWrongPasswordRefused(t *testing.T) {
 	}
 
 	// finally only adding a trailing space
-	got, err = onboard(t, "glorp ", "glorp", kRoom)
+	got, err = join(t, "glorp squat", "glorp squat", "glorp ", "glorp", kRoom)
 	if err == nil {
 		t.Errorf("the joiner got the same K_room with the wrong password")
 	}
@@ -191,7 +263,7 @@ func TestOnboardOtherRoomRefused(t *testing.T) {
 		t.Fatal(err)
 	}
 	kRoom := randomBytes(32)
-	got, err := onboardInRooms(t, joinerRoom, memberRoom, "pw", "pw", kRoom)
+	got, err := join(t, joinerRoom, memberRoom, "pw", "pw", kRoom)
 	if err != nil {
 		t.Fatalf("OpenWrap: %v", err)
 	}
@@ -208,7 +280,7 @@ func TestOnboardOtherRoomRefused(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	got, err = onboardInRooms(t, joinerRoom, memberRoom, "pw", "pw", kRoom)
+	got, err = join(t, joinerRoom, memberRoom, "pw", "pw", kRoom)
 	if err == nil {
 		t.Errorf("the wrap opened with the wrong room name")
 	}
