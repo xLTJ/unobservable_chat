@@ -305,15 +305,13 @@ func sendCells(u *user, r *relay) {
 		log.Println("Error: user's outbox channel is closed")
 		return
 	}
-
 	sendBatch = append(sendBatch, controlCell.cell[:])
 
-	// start the loop
 	ticker := time.NewTicker(chat.Tick)
 	defer ticker.Stop()
 
 	for range ticker.C {
-		// fill up the sendBatch with cells from the user's outbox channel until it is full or the outbox is empty
+		// take cells from the outbox to the batch until it is full or the outbox is empty
 	drainLoop:
 		for len(sendBatch) < chat.RelayDownstreamCellAmount {
 			select {
@@ -335,7 +333,7 @@ func sendCells(u *user, r *relay) {
 			}
 		}
 
-		// if the batch is not full, fill out the rest with filler cells (assuming cover mode)
+		// fill rest of the batch with filler cells (assuming cover mode)
 		if chat.Cover {
 			for len(sendBatch) < chat.RelayDownstreamCellAmount {
 				fillerFrame := chat.MakeFillerFrame()
@@ -354,16 +352,13 @@ func sendCells(u *user, r *relay) {
 			continue
 		}
 
-		// send the batch.
-		// clients takes a fixed number of bytes, so we can do it as a single write and it will get split correctly
+		// one write per tick. clients read fixed-size cells, so it splits
 		_, err := u.conn.Write(bytes.Join(sendBatch, nil))
 		if err != nil {
 			verboseLog("Error: failed to write to connection: %v", err)
 			r.removeUser <- u
 			return
 		}
-
-		// reset the batch
 		sendBatch = sendBatch[:0]
 	}
 }
